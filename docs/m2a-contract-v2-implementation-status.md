@@ -32,3 +32,13 @@
 Protocol v1.2 and the D9 deferral are adopted on `main`; the full M2a protocol remains unfrozen until the remaining oracle and catalog review gates pass.
 
 No M1 evidence or tag is changed by this proposal.
+## January 2024 storage pilot
+
+[Kaggle notebook version 1](https://www.kaggle.com/code/ananyatiwari0212/dic-m2a-storage-pilot-48611e8) ran the first development matrix entry on source commit `48611e8b6e9774ce2a1d608ec96248f6d8141e61` with `--matrix --limit 1`. This case appends one source row. The v2 source audit rejected it and retained the clean publication pointer. The clean worker read 2,964,624 source rows and retained 2,870,184.
+
+The first invocation took 26.528 seconds. Repeating the command took 1.329 seconds and left one attempt and an identical journal. That attempt occupied 215,738,416 logical bytes across 19 files. Available scratch space fell by 216,068,096 bytes. The notebook exported a compact summary and a 4,078-byte journal. The downloaded journal checksum, result fields and local input hashes were checked.
+
+At that one measured size, 36 attempts would occupy about 7.77 GB of scratch storage and produce 684 files. This projection covers only the development cases at one observed size. The remaining pilot needs measurements across months and mechanisms, plus a compact evidence format that can resume across Kaggle sessions without persisting every execution file.
+
+- Summary SHA-256 `0c967b1d4a503ff8cb5cce868518b0791624b0091b7c3899ae270cb526d558e9`
+- Journal SHA-256 `87cf160bf7ee61421c501ace23578d616bc65d009f8dcfbf367937aa8903b081`
