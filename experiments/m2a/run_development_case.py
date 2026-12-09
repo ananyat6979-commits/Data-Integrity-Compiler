@@ -337,7 +337,9 @@ def _execute_case(args) -> dict:
             raise ValueError("Development case identity changed during execution")
         return outcome
 
-    return development_ledger.execute_or_resume(workspace, args.ledger.resolve(), identity, run_verified)
+    return development_ledger.execute_or_resume(
+        workspace, args.ledger.resolve(), identity, run_verified, compact=args.compact_evidence
+    )
 
 
 def main() -> None:
@@ -347,6 +349,8 @@ def main() -> None:
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--lookup", type=Path, required=True)
     parser.add_argument("--ledger", type=Path, help="Append verified results and resume matching development cases")
+    parser.add_argument("--compact-evidence", action="store_true",
+                        help="Embed reports for resumption after scratch storage is lost")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--case", choices=tuple(DEVELOPMENT_CASES.values()))
     mode.add_argument("--matrix", action="store_true", help="Run the catalog's development matrix")
@@ -356,6 +360,8 @@ def main() -> None:
     parser.add_argument("--limit", type=int, help="Run at most this many entries from the offset")
     parser.add_argument("--plan-only", action="store_true", help="Print the selected matrix entries")
     args = parser.parse_args()
+    if args.compact_evidence and args.ledger is None:
+        parser.error("--compact-evidence requires --ledger")
     if args.matrix:
         if args.severity is not None or args.seed is not None:
             parser.error("--matrix uses the catalog severities and seeds")

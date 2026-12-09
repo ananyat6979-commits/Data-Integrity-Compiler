@@ -1,9 +1,10 @@
+import hashlib
 import json
 import sys
 
 import pytest
 
-from experiments.m2a.development_ledger import execute_or_resume
+from experiments.m2a.development_ledger import canonical, execute_or_resume
 from experiments.m2a import run_development_case as runner
 
 
@@ -97,3 +98,97 @@ def test_matrix_command_resumes_completed_entries_after_batch_failure(tmp_path, 
     plan = runner.development_plan(json.loads(runner.fault_hooks.CATALOG_PATH.read_text(encoding="utf-8")))
     assert len({(case["case"], case["severity"], case["seed"]) for case in plan}) == 36
     assert {case["case"] for case in plan} == set(runner.DEVELOPMENT_CASES.values())
+
+
+def test_compact_record_resumes_on_fresh_storage(tmp_path):
+    original = tmp_path / "old-attempts"
+    journal = tmp_path / "old.jsonl"
+    identity = {"case": "duplicate-ingestion"}
+    run_id, failure_id = "a" * 32, "b" * 32
+    result = {"clean_run_id": run_id, "current_run_id": run_id, "failure_id": failure_id}
+    docs = {
+        f"runs/{run_id}/report.json": {"run_id": run_id},
+        f"runs/{run_id}/manifest.json": {"run_id": run_id},
+        f"failures/{failure_id}.json": {
+            "status": "failed", "failure_id": failure_id, "current_run_id": run_id,
+        },
+        "published/CURRENT": {"run_id": run_id},
+    }
+
+    def run_case(attempt):
+        for name, document in docs.items():
+            path = attempt / "execution/data" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(canonical(document))
+        (attempt / "execution/data/raw.parquet").write_bytes(b"large artifact")
+        return result
+
+    assert execute_or_resume(original, journal, identity, run_case, compact=True) == result
+    restored = tmp_path / "restored.jsonl"
+    data = journal.read_bytes()
+    restored.write_bytes(data)
+    record = json.loads(data)["record"]
+    assert record["version"] == 2
+    assert len(record["witness"]) == 4
+    assert "execution/data/raw.parquet" in record["artifacts"]
+    assert b"large artifact" not in data
+
+    def unexpected(_):
+        pytest.fail("Compact resume unexpectedly reran the case")
+
+    fresh = tmp_path / "fresh-attempts"
+    assert execute_or_resume(fresh, restored, identity, unexpected, compact=True) == result
+    assert list(fresh.iterdir()) == []
+    assert restored.read_bytes() == data
+
+    envelope = json.loads(data)
+    envelope["record"]["witness"]["execution/data/published/CURRENT"] = "{}"
+    envelope["sha256"] = hashlib.sha256(canonical(envelope["record"])).hexdigest()
+    restored.write_bytes(canonical(envelope) + b"\n")
+    assert execute_or_resume(fresh, restored, identity, run_case, compact=True) == result
+    assert len(list(fresh.iterdir())) == 1
+    assert len(restored.read_bytes().splitlines()) == 1
+
+    tampered = original / record["attempt"] / "execution/data/raw.parquet"
+    tampered.write_bytes(b"changed")
+    assert execute_or_resume(original, journal, identity, run_case, compact=True) == result
+    assert len(journal.read_bytes().splitlines()) == 2
+
+
+@pytest.mark.parametrize("decision", ["published", "blocked"])
+def test_compact_record_validates_observed_publication(tmp_path, decision):
+    run_ids = {"clean": "c" * 32, "observed": "d" * 32}
+    result = {
+        "clean_run_id": run_ids["clean"],
+        "observed_run_id": run_ids["observed"],
+        "publication_decision": decision,
+        "current_run_id": run_ids["observed"] if decision == "published" else run_ids["clean"],
+    }
+    workspace = tmp_path / "attempts"
+    journal = tmp_path / "cases.jsonl"
+
+    def run_case(attempt):
+        execution = attempt / "execution/data"
+        for name, run_id in run_ids.items():
+            run_dir = execution / "runs" / run_id
+            run_dir.mkdir(parents=True, exist_ok=True)
+            report = {"run_id": run_id}
+            if name == "observed":
+                report["publication"] = {"decision": decision}
+            (run_dir / "report.json").write_bytes(canonical(report))
+            (run_dir / "manifest.json").write_bytes(canonical({"run_id": run_id}))
+        current = result["current_run_id"]
+        pointer = execution / "published/CURRENT"
+        pointer.parent.mkdir(parents=True)
+        pointer.write_bytes(canonical({"run_id": current}))
+        return result
+
+    assert execute_or_resume(workspace, journal, {"case": decision}, run_case, compact=True) == result
+    restored = tmp_path / "restored.jsonl"
+    restored.write_bytes(journal.read_bytes())
+    resumed = execute_or_resume(
+        tmp_path / "fresh", restored, {"case": decision},
+        lambda _: pytest.fail("A verified compact record should resume without rerunning"),
+        compact=True,
+    )
+    assert resumed == result

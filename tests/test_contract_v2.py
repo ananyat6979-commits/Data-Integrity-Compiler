@@ -15,6 +15,7 @@ import polars as pl
 import dic.pipeline as pipeline
 from dic.pipeline import build_v2_source_provenance, load_contract, run
 from experiments.m2a.run_development_case import run_ingestion_case, run_lookup_case, run_stage_case
+from experiments.m2a.development_ledger import execute_or_resume
 from experiments.m2a.verify_v2_run import verify_v2_run
 
 
@@ -319,8 +320,23 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
         with pytest.raises(FileExistsError):
             run_lookup_case(tmp_path, workspace, trips, lookup, "medium", 11)
 
-        ingestion = tmp_path / "ingestion-case"
-        rejected = run_ingestion_case(tmp_path, ingestion, trips, lookup, "low", 11)
+        attempts = tmp_path / "ingestion-attempts"
+        journal = tmp_path / "ingestion.jsonl"
+        identity = {"case": "duplicate-ingestion"}
+        rejected = execute_or_resume(
+            attempts, journal, identity,
+            lambda attempt: run_ingestion_case(tmp_path, attempt, trips, lookup, "low", 11),
+            compact=True,
+        )
+        ingestion = next(attempts.iterdir())
+        restored = tmp_path / "restored.jsonl"
+        shutil.copyfile(journal, restored)
+        reused = execute_or_resume(
+            tmp_path / "fresh-scratch", restored, identity,
+            lambda _: pytest.fail("A compact record should resume without worker execution"),
+            compact=True,
+        )
+        assert reused == rejected
         assert rejected["outcome"] == "rejected_at_source_audit"
         assert rejected["appended_rows"] == 1
         assert rejected["current_run_id"] == rejected["clean_run_id"]
