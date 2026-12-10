@@ -19,6 +19,20 @@ from experiments.m2a.development_ledger import execute_or_resume
 from experiments.m2a.verify_v2_run import verify_v2_run
 
 
+def test_lookup_key_reconciliation_checks_missing_and_incorrect_matches():
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE lookup (lookup_zone INTEGER)")
+        con.execute("INSERT INTO lookup VALUES (1), (1), (2)")
+        con.execute("CREATE TABLE clean (source_row_ordinal BIGINT, PULocationID INTEGER)")
+        con.execute("INSERT INTO clean VALUES (0, 1), (1, 2), (2, 3)")
+        con.execute("CREATE TABLE diagnostic (source_row_ordinal BIGINT, matched_key INTEGER)")
+        con.execute("INSERT INTO diagnostic VALUES (0, 1), (0, 1), (1, 2), (2, NULL)")
+        assert pipeline._count_wrong_lookup_matches(con, "PULocationID") == 0
+        con.execute("UPDATE diagnostic SET matched_key = NULL WHERE source_row_ordinal = 1")
+        con.execute("UPDATE diagnostic SET matched_key = 2 WHERE source_row_ordinal = 2")
+        assert pipeline._count_wrong_lookup_matches(con, "PULocationID") == 2
+
+
 ROOT = Path(__file__).parents[1]
 V1_HASH = "947e696d07ed07482a9d542febf5a345693e5a1a29b4db5875dc0fbdeca3c953"
 

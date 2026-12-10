@@ -303,6 +303,17 @@ def _compile_rule(rule: dict[str, Any]) -> tuple[str, list[Any]]:
     return f"try_cast({column} AS {sql_types[rule['cast_type']]}) {operator} ?", [rule["value"]]
 
 
+def _count_wrong_lookup_matches(con: duckdb.DuckDBPyConnection, declared_key: str) -> int:
+    column = _quote_identifier(declared_key)
+    return con.execute(f"""WITH available_keys AS (
+        SELECT DISTINCT lookup_zone FROM lookup WHERE lookup_zone IS NOT NULL
+      )
+      SELECT count(*) FROM diagnostic d
+      JOIN clean c USING (source_row_ordinal)
+      LEFT JOIN available_keys k ON CAST(c.{column} AS INTEGER) = k.lookup_zone
+      WHERE d.matched_key IS DISTINCT FROM k.lookup_zone""").fetchone()[0]
+
+
 def classify_schema(schema: list[dict[str, str]], baseline: dict[str, Any] | None = None,
                     policy: dict[str, Any] | None = None) -> dict[str, Any]:
     if baseline is None:
@@ -654,9 +665,7 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
     unmatched_failed = unmatched > 0 and join_settings["unmatched_policy"] == "block"
     wrong_join_key_rows = 0
     if contract_version == "v2":
-        wrong_join_key_rows = con.execute("""SELECT count(*)
-          FROM diagnostic d JOIN clean c USING (source_row_ordinal)
-          WHERE d.matched_key IS NOT NULL AND d.matched_key IS DISTINCT FROM c.join_key""").fetchone()[0]
+        wrong_join_key_rows = _count_wrong_lookup_matches(con, join_key)
     blocking_failures = [
         uniqueness_failed and join_settings["lookup_uniqueness_severity"] == "block",
         cardinality_failed and join_settings["cardinality_severity"] == "block",
