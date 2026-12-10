@@ -16,6 +16,7 @@ import dic.pipeline as pipeline
 from dic.pipeline import build_v2_source_provenance, load_contract, run
 from experiments.m2a.run_development_case import run_ingestion_case, run_lookup_case, run_stage_case
 from experiments.m2a.development_ledger import execute_or_resume
+from experiments.m2a.run_exact_controls import control_months, run_controls
 from experiments.m2a.verify_v2_run import verify_v2_run
 
 
@@ -315,6 +316,23 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
     verification = verify_v2_run(tmp_path, run_dir, trips, lookup)
     assert verification["verification"] == "valid_independent_reconciliation"
     assert all(result["matches"] for result in verification["stages"].values())
+
+    if month == "2023-01":
+        contract, _, _ = load_contract(tmp_path, version="v2")
+        planned = control_months(contract)
+        assert len(planned) == len(set(planned)) == 36
+        assert (planned[0], planned[-1]) == ("2023-01", "2025-12")
+        journal = tmp_path / "controls.jsonl"
+        first = run_controls(tmp_path, tmp_path / "control-attempts", journal, trips.parent, lookup, [month])
+        assert first["exact_controls_completed_in_selection"] == 1
+        assert first["source_anomaly_classification"] == "requires_separate_review"
+        assert first["controls"][0]["verification"] == "valid_independent_reconciliation"
+        saved = journal.read_bytes()
+        resumed_workspace = tmp_path / "new-control-attempts"
+        resumed = run_controls(tmp_path, resumed_workspace, journal, trips.parent, lookup, [month])
+        assert resumed == first
+        assert journal.read_bytes() == saved
+        assert not any(resumed_workspace.iterdir())
 
     if month == "2024-01":
         workspace = tmp_path / "lookup-case"

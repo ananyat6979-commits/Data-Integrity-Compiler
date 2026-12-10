@@ -48,3 +48,13 @@ At that one measured size, 36 attempts would occupy about 7.77 GB of scratch sto
 Build the source upload using [the existing archive procedure](m2a-kaggle-v2-smoke.md). Import `experiments/kaggle_upload/kaggle_m2a_storage_pilot.ipynb` into a CPU notebook with Internet enabled and attach the private source upload. The notebook downloads three audited months, runs four low severity development cases, and records scratch use and blank workspace resume. January 2024 remains the fixed benchmark host.
 
 Save and run the notebook to persist `m2a-storage-pilot.json` and `m2a-storage-pilot.jsonl`. For the cross-session check, attach those two files from the saved output to a fresh notebook as input, keep the source archive and runtime identical, and set `resume_from_prior = True`. The resumed summary must show `resumed_prior_bundle: true`, zero case files written to scratch, and the same journal SHA-256 as the first session. The two sessions are still awaiting execution.
+
+## Exact monthly controls
+
+Use the v2 worker and independent Polars verifier to run and journal the 36 contract months from January 2023 through December 2025. Use `--plan-only` to list the months or repeat `--month` to run a bounded selection. Use the same input files, code, runtime and writable journal to resume. Execution files can remain in scratch while the journal lives in persistent storage.
+
+```text
+python -m experiments.m2a.run_exact_controls --raw data/raw --lookup data/raw/taxi_zone_lookup.csv --workspace data/runs/exact-controls --journal data/runs/exact-controls.jsonl --plan-only
+```
+
+Remove `--plan-only` to execute an approved selection. Each complete record includes the run report, manifest, publication pointer, and per-stage reconciliation counts. A failed reconciliation leaves the execution evidence in scratch and does not register a completed control. Source anomaly classification and the false-positive denominator require separate review under D4. The distribution alert denominator is zero under D9.

@@ -88,7 +88,10 @@ def _artifacts(attempt: Path) -> dict[str, str]:
 def _required_witnesses(result: dict) -> set[str]:
     required = {"execution/data/published/CURRENT"}
     run_ids = [result["clean_run_id"]]
-    if "observed_run_id" in result:
+    if result.get("kind") == "exact_control":
+        if "observed_run_id" in result or "failure_id" in result:
+            raise ValueError("An exact control witness must contain one verified run")
+    elif "observed_run_id" in result:
         run_ids.append(result["observed_run_id"])
     elif "failure_id" in result:
         required.add(f'execution/data/failures/{result["failure_id"]}.json')
@@ -129,6 +132,34 @@ def _validate_witness(record: dict) -> None:
         expected_current = observed if decision == "published" else clean
         if result.get("current_run_id", expected_current) != expected_current:
             raise ValueError("Compact evidence result points at a different published run")
+    elif result.get("kind") == "exact_control":
+        report = documents[f"execution/data/runs/{clean}/report.json"]
+        manifest = documents[f"execution/data/runs/{clean}/manifest.json"]
+        verification = result["verification"]
+        if (
+            record["identity"]["kind"] != "exact_control"
+            or verification["verification"] != "valid_independent_reconciliation"
+            or verification["run_id"] != clean
+            or verification["current_run_id"] != clean
+            or verification["publication_decision"] != "published"
+            or report["publication"]["decision"] != "published"
+            or report["publication"]["pointer_after"] != clean
+            or report["source_month"] != record["identity"]["month"]
+            or report["contract_hash"] != record["identity"]["contract_sha256"]
+            or manifest["contract_sha256"] != report["contract_hash"]
+            or verification["contract_sha256"] != report["contract_hash"]
+            or report["source_artifacts"]["trips_sha256"] != record["identity"]["source_sha256"]
+            or report["source_artifacts"]["lookup_sha256"] != record["identity"]["lookup_sha256"]
+            or manifest["inputs"]["trips_sha256"] != record["identity"]["source_sha256"]
+            or manifest["inputs"]["lookup_sha256"] != record["identity"]["lookup_sha256"]
+            or report["logical_output_hashes"] != manifest["logical_output_hashes"]
+            or set(verification["stages"]) != set(report["logical_output_hashes"])
+            or not all(stage["matches"] and stage["missing_rows"] == stage["unexpected_rows"] == 0
+                       for stage in verification["stages"].values())
+        ):
+            raise ValueError("Exact control witness differs from the verified run")
+        if expected_current != clean:
+            raise ValueError("Exact control result did not select the verified run")
     else:
         failure = documents[f'execution/data/failures/{result["failure_id"]}.json']
         if failure["failure_id"] != result["failure_id"] or failure["status"] != "failed":
