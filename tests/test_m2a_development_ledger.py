@@ -73,7 +73,7 @@ def test_matrix_command_resumes_completed_entries_after_batch_failure(tmp_path, 
     monkeypatch.setattr(sys, "argv", [
         "run_development_case", "--matrix", "--limit", "3", "--workspace", str(workspace),
         "--ledger", str(journal), "--source", str(tmp_path / "yellow_tripdata_2024-01.parquet"),
-        "--lookup", str(tmp_path / "lookup.csv"),
+        "--lookup", str(tmp_path / "lookup.csv"), "--compact-evidence",
     ])
     attempted = []
     monkeypatch.setattr(runner, "_identity", lambda args: {"seed": args.seed, "case": args.case})
@@ -82,14 +82,35 @@ def test_matrix_command_resumes_completed_entries_after_batch_failure(tmp_path, 
         attempted.append(seed)
         if attempted == [11, 29]:
             raise RuntimeError("stopped between cases")
-        evidence = attempt / "execution/report.json"
-        evidence.parent.mkdir(parents=True)
-        evidence.write_text(str(seed), encoding="utf-8")
-        return {"seed": seed}
+        run_id = f"{seed:032x}"
+        failure_id = f"{seed + 100:032x}"
+        root = attempt / "execution/data"
+        documents = {
+            f"runs/{run_id}/report.json": {"run_id": run_id},
+            f"runs/{run_id}/manifest.json": {"run_id": run_id},
+            f"failures/{failure_id}.json": {
+                "failure_id": failure_id, "status": "failed", "current_run_id": run_id,
+            },
+            "published/CURRENT": {"run_id": run_id},
+        }
+        for name, document in documents.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(runner.development_ledger.canonical(document))
+        result = {
+            "seed": seed, "clean_run_id": run_id, "current_run_id": run_id,
+            "failure_id": failure_id,
+        }
+        return result
 
     monkeypatch.setattr(runner, "run_ingestion_case", run_ingestion_case)
     with pytest.raises(RuntimeError, match="stopped between cases"):
         runner.main()
+    monkeypatch.setattr(sys, "argv", [
+        "run_development_case", "--matrix", "--limit", "3", "--workspace", str(tmp_path / "fresh-attempts"),
+        "--ledger", str(journal), "--source", str(tmp_path / "yellow_tripdata_2024-01.parquet"),
+        "--lookup", str(tmp_path / "lookup.csv"), "--compact-evidence",
+    ])
     runner.main()
     result = json.loads(capsys.readouterr().out)
     assert result["planned_cases"] == 36
