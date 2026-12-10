@@ -41,7 +41,7 @@ def _writer_lock(path: Path):
         yield
 
 
-def _load_records(stream):
+def _load_records(stream, *, repair_tail: bool = True):
     stream.seek(0)
     while line := stream.readline():
         start = stream.tell() - len(line)
@@ -61,13 +61,19 @@ def _load_records(stream):
             if record["version"] == 2:
                 _validate_witness(record)
         except (TypeError, KeyError, ValueError, UnicodeDecodeError) as exc:
-            if stream.read(1):
+            if not repair_tail or stream.read(1):
                 raise ValueError(f"Invalid development record at byte {start}") from exc
             stream.truncate(start)
             stream.flush()
             os.fsync(stream.fileno())
             return
         yield record
+
+
+def read_records(journal: Path) -> list[dict]:
+    """Read a completed journal without modifying damaged or incomplete evidence."""
+    with journal.open("rb") as stream:
+        return list(_load_records(stream, repair_tail=False))
 
 
 def _artifacts(attempt: Path) -> dict[str, str]:

@@ -58,3 +58,5 @@ python -m experiments.m2a.run_exact_controls --raw data/raw --lookup data/raw/ta
 ```
 
 Remove `--plan-only` to execute an approved selection. Each complete record includes the run report, manifest, publication pointer, and per-stage reconciliation counts. A failed reconciliation leaves the execution evidence in scratch and does not register a completed control. Source anomaly classification and the false-positive denominator require separate review under D4. The distribution alert denominator is zero under D9.
+
+Verify the completed journal with `python -m experiments.m2a.verify_exact_controls --journal data/runs/exact-controls.jsonl`. The verifier checks all 36 month identities, shared run context, checksums, pinned source facts, report schemas, and reconciliation counts. It reads the journal without modifying it. Reproducing the recorded row-level results requires the raw input and a new independent reconciliation.

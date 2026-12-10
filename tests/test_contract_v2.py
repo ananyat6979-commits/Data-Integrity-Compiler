@@ -17,6 +17,7 @@ from dic.pipeline import build_v2_source_provenance, load_contract, run
 from experiments.m2a.run_development_case import run_ingestion_case, run_lookup_case, run_stage_case
 from experiments.m2a.development_ledger import execute_or_resume
 from experiments.m2a.run_exact_controls import control_months, run_controls
+from experiments.m2a.verify_exact_controls import verify_control_journal
 from experiments.m2a.verify_v2_run import verify_v2_run
 
 
@@ -333,6 +334,19 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
         assert resumed == first
         assert journal.read_bytes() == saved
         assert not any(resumed_workspace.iterdir())
+        witnesses = verify_control_journal(tmp_path, journal, [month])
+        assert witnesses["verified_months"] == [month]
+        assert not witnesses["full_inventory"] and not witnesses["raw_files_reopened"]
+        with pytest.raises(ValueError, match="missing months"):
+            verify_control_journal(tmp_path, journal)
+        with pytest.raises(ValueError, match="Duplicate exact control"):
+            journal.write_bytes(saved + saved)
+            verify_control_journal(tmp_path, journal, [month])
+        damaged = saved + b'{"record":'
+        journal.write_bytes(damaged)
+        with pytest.raises(ValueError, match="Invalid development record"):
+            verify_control_journal(tmp_path, journal, [month])
+        assert journal.read_bytes() == damaged
 
     if month == "2024-01":
         workspace = tmp_path / "lookup-case"
