@@ -546,7 +546,8 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
         if override_stage == "cleaning" and rule["id"] == "nonnegative_fare":
             predicate = f"({predicate}) AND NOT contains(?::BIGINT[], source_row_ordinal)"
             rule_params = [*rule_params, selected]
-        failed_case_parts.append(f"WHEN NOT ({predicate}) THEN ?")
+        failure = f"({predicate}) IS NOT TRUE" if contract_version == "v2" else f"NOT ({predicate})"
+        failed_case_parts.append(f"WHEN {failure} THEN ?")
         case_params.extend(rule_params)
         case_params.append(rule["id"])
     first_failure_sql = "CASE " + " ".join(failed_case_parts) + " ELSE NULL END"
@@ -567,16 +568,18 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
     retention_unexpected_rows = 0
     retention_duplicate_ordinals = 0
     retention_failed = False
+    retention_seconds = 0.0
     if contract_version == "v2":
+        retention_started = time.perf_counter()
         # Re-evaluate the contract predicate independently of the materializing
         # cleaning branch, then compare source ordinals in both directions.
         expected_predicates, expected_params = zip(*compiled_rules)
         expected_sql = " AND ".join(f"({predicate})" for predicate in expected_predicates)
         flattened_params = [value for rule_params in expected_params for value in rule_params]
         retention_missing_rows, retention_unexpected_rows, retention_duplicate_ordinals = con.execute(
-            f"""WITH expected AS ({
-                f"SELECT source_row_ordinal FROM raw WHERE {expected_sql}"
-            }), missing AS (
+            f"""WITH expected AS (
+                SELECT source_row_ordinal FROM raw WHERE {expected_sql}
+            ), missing AS (
                 SELECT e.source_row_ordinal FROM expected e
                 LEFT JOIN clean c USING (source_row_ordinal)
                 WHERE c.source_row_ordinal IS NULL
@@ -599,6 +602,7 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
         retention_failed = bool(
             retention_missing_rows or retention_unexpected_rows or retention_duplicate_ordinals
         )
+        retention_seconds = time.perf_counter() - retention_started
     validation_started = time.perf_counter()
     lookup_rows = _read_lookup(lookup_path)
     reference_lookup = reference_lookup or lookup_path
@@ -648,12 +652,18 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
         count * max(key_counts.get(key, 0), 1) for key, count in input_counts_by_key.items())
     conservation_failed = diagnostic_n != expected_diagnostic_n
     unmatched_failed = unmatched > 0 and join_settings["unmatched_policy"] == "block"
+    wrong_join_key_rows = 0
+    if contract_version == "v2":
+        wrong_join_key_rows = con.execute("""SELECT count(*)
+          FROM diagnostic d JOIN clean c USING (source_row_ordinal)
+          WHERE d.matched_key IS NOT NULL AND d.matched_key IS DISTINCT FROM c.join_key""").fetchone()[0]
     blocking_failures = [
         uniqueness_failed and join_settings["lookup_uniqueness_severity"] == "block",
         cardinality_failed and join_settings["cardinality_severity"] == "block",
         conservation_failed and join_settings["cardinality_severity"] == "block",
         unmatched_failed,
         bool(null_join_rows) and join_settings["key_non_null"],
+        bool(wrong_join_key_rows),
     ]
     contract_failed = any(blocking_failures)
     fare_average = _V2_FARE_AVERAGE if contract_version == "v2" else _V1_FARE_AVERAGE
@@ -685,10 +695,13 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
     aggregation_mismatch_groups = 0
     aggregation_failed = False
     if contract_version == "v2":
+        aggregation_validation_started = time.perf_counter()
+        # The diagnostic rows are the aggregate's input. The publication policy
+        # can empty trip_enriched after a join block without changing these rows.
         aggregation_mismatch_groups = int(con.execute(f"""WITH expected AS (
           SELECT pickup_date, pickup_zone, count(*)::BIGINT AS trip_count,
             sum(fare_decimal)::DECIMAL(18,2) AS revenue, {fare_average} AS average_fare
-          FROM trip_enriched GROUP BY 1,2
+          FROM diagnostic WHERE matched_key IS NOT NULL GROUP BY 1,2
         )
         SELECT count(*) FROM expected e FULL OUTER JOIN daily_zone_metrics o
           USING (pickup_date, pickup_zone)
@@ -697,6 +710,7 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
           OR e.average_fare IS DISTINCT FROM o.average_fare""").fetchone()[0])
         aggregation_failed = aggregation_mismatch_groups > 0
         contract_failed = contract_failed or retention_failed or aggregation_failed
+        validation_seconds += retention_seconds + time.perf_counter() - aggregation_validation_started
     # Stream stage outputs to Parquet inside DuckDB (no Python-side row materialization) and compute
     # an order-independent logical hash per table: row count + sum of per-row value hashes.
     # Values (decimals, nulls, dates) are hashed as values, never as file bytes.
@@ -733,6 +747,8 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
                  + ([{"id":"cleaning_retention_completeness","severity":"block","passed":not retention_failed,
                        "missing_expected_rows":retention_missing_rows,"unexpected_rows":retention_unexpected_rows,
                        "duplicate_source_ordinals":retention_duplicate_ordinals},
+                     {"id":"declared_join_key_matches","severity":"block","passed":not wrong_join_key_rows,
+                       "mismatched_rows":wrong_join_key_rows,"key":join_key},
                      {"id":"aggregate_reconciliation","severity":"block","passed":not aggregation_failed,
                        "mismatched_groups":aggregation_mismatch_groups}]
                     if contract_version == "v2" else []),
@@ -742,12 +758,13 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
                   "affected_input_rows": sum(input_counts_by_key.get(k, 0) for k in injected_like_duplicates),
                   "preexisting_source_violations":{"null_key_rows":reference_nulls,"duplicate_keys":preexisting_duplicates},
                   "earliest_divergence":("clean_trips" if retention_failed else
-                    "diagnostic_join" if any(blocking_failures) else
+                    ("diagnostic_join" if contract_version == "v2" else "trip_enriched") if any(blocking_failures) else
                     "daily_zone_metrics" if aggregation_failed else None),
                   "suspected_transformation":("contract_v2_cleaning_predicate" if retention_failed else
                     "pickup_zone_lookup_join" if any(blocking_failures) else
                     "daily_zone_aggregation" if aggregation_failed else None),
-                  "attribution":("inferred from the first failed contract-v2 stage check" if contract_failed else "none"),
+                  "attribution":(("inferred from the first failed integrity check" if contract_version == "v2"
+                    else "inferred from join contract and cardinality evidence") if contract_failed else "none"),
                   "diagnostic_limitations":["single batch run; no temporal divergence tracking", "join fault localization is not a root-cause accuracy benchmark"]},
       "expected_observed":{"expected_clean_output_rows":clean_n,"observed_diagnostic_output_rows":diagnostic_n,
                             "expected_row_inflation_from_new_duplicate_keys":expected_extra_rows,

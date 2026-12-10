@@ -231,6 +231,10 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
          "tpep_dropoff_datetime": (pickup_times[3] + timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S"),
          "PULocationID": 2, "DOLocationID": 1, "fare_amount": 8.0, "trip_distance": 1.0},
     ]
+    fixture_rows.extend([
+        {**fixture_rows[1], "fare_amount": None},
+        {**fixture_rows[1], "trip_distance": None},
+    ])
     overrides = {
         "VendorID": 1, "passenger_count": 1.0, "RatecodeID": 1.0,
         "store_and_fwd_flag": "N", "payment_type": 1, "extra": 0.0, "mta_tax": 0.0,
@@ -283,13 +287,15 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
     assert report["date_coverage"]["rejected_rows"] == 1
     assert report["date_coverage"]["alerts"] == 0
     assert report["cleaning"]["rejected_rows_by_rule"]["far_out_pickup"] == 1
-    assert report["cleaning"]["total_rejected_rows"] == 1
-    assert report["row_counts"]["raw_trips"] == 4
+    assert report["cleaning"]["rejected_rows_by_rule"]["nonnegative_fare"] == 1
+    assert report["cleaning"]["rejected_rows_by_rule"]["positive_distance"] == 1
+    assert report["cleaning"]["total_rejected_rows"] == 3
+    assert report["row_counts"]["raw_trips"] == 6
     assert report["row_counts"]["clean_trips"] == 3
     assert report["outcome"] == "passed"
     assert report["publication"]["decision"] == "published"
     assert report["peak_memory"]["scope"] == "dedicated_experiment_process"
-    assert report["source_provenance"]["source_rows"] == 4
+    assert report["source_provenance"]["source_rows"] == 6
     assert report["source_provenance"]["audit"]["cohort_id"] == cohort_id
     run_dir = tmp_path / "data/runs" / report["run_id"]
     verification = verify_v2_run(tmp_path, run_dir, trips, lookup)
@@ -376,6 +382,10 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
     )
     blocked_report = run(trips, lookup, tmp_path, contract_version="v2")
     assert blocked_report["outcome"] == "blocked"
+    checks = {check["id"]: check for check in blocked_report["checks"]}
+    assert checks["lookup_non_null_unique"]["passed"] is False
+    assert checks["declared_join_key_matches"]["passed"] is True
+    assert checks["aggregate_reconciliation"]["passed"] is True
     assert blocked_report["publication"]["pointer_before"] == report["run_id"]
     assert blocked_report["publication"]["pointer_after"] == report["run_id"]
     blocked_dir = tmp_path / "data/runs" / blocked_report["run_id"]
