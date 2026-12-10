@@ -563,6 +563,42 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
     raw_n = con.execute("SELECT count(*) FROM raw").fetchone()[0]
     if raw_n - clean_n != sum(rejected_by_rule.values()):
         raise RuntimeError("Per-rule first-failure counts do not reconcile to total rejected rows")
+    retention_missing_rows = 0
+    retention_unexpected_rows = 0
+    retention_duplicate_ordinals = 0
+    retention_failed = False
+    if contract_version == "v2":
+        # Re-evaluate the contract predicate independently of the materializing
+        # cleaning branch, then compare source ordinals in both directions.
+        expected_predicates, expected_params = zip(*compiled_rules)
+        expected_sql = " AND ".join(f"({predicate})" for predicate in expected_predicates)
+        flattened_params = [value for rule_params in expected_params for value in rule_params]
+        retention_missing_rows, retention_unexpected_rows, retention_duplicate_ordinals = con.execute(
+            f"""WITH expected AS ({
+                f"SELECT source_row_ordinal FROM raw WHERE {expected_sql}"
+            }), missing AS (
+                SELECT e.source_row_ordinal FROM expected e
+                LEFT JOIN clean c USING (source_row_ordinal)
+                WHERE c.source_row_ordinal IS NULL
+            ), unexpected AS (
+                SELECT c.source_row_ordinal FROM clean c
+                LEFT JOIN expected e USING (source_row_ordinal)
+                WHERE e.source_row_ordinal IS NULL
+            ), duplicates AS (
+                SELECT source_row_ordinal FROM clean
+                GROUP BY source_row_ordinal HAVING count(*) > 1
+            )
+            SELECT (SELECT count(*) FROM missing),
+                   (SELECT count(*) FROM unexpected),
+                   (SELECT count(*) FROM duplicates)""",
+            flattened_params,
+        ).fetchone()
+        retention_missing_rows = int(retention_missing_rows)
+        retention_unexpected_rows = int(retention_unexpected_rows)
+        retention_duplicate_ordinals = int(retention_duplicate_ordinals)
+        retention_failed = bool(
+            retention_missing_rows or retention_unexpected_rows or retention_duplicate_ordinals
+        )
     validation_started = time.perf_counter()
     lookup_rows = _read_lookup(lookup_path)
     reference_lookup = reference_lookup or lookup_path
@@ -646,6 +682,21 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
       count(*)::BIGINT AS trip_count, {revenue} AS revenue,
       {fare_average} AS average_fare
       FROM diagnostic WHERE matched_key IS NOT NULL GROUP BY 1,2 ORDER BY 1,2""", revenue_params)
+    aggregation_mismatch_groups = 0
+    aggregation_failed = False
+    if contract_version == "v2":
+        aggregation_mismatch_groups = int(con.execute(f"""WITH expected AS (
+          SELECT pickup_date, pickup_zone, count(*)::BIGINT AS trip_count,
+            sum(fare_decimal)::DECIMAL(18,2) AS revenue, {fare_average} AS average_fare
+          FROM trip_enriched GROUP BY 1,2
+        )
+        SELECT count(*) FROM expected e FULL OUTER JOIN daily_zone_metrics o
+          USING (pickup_date, pickup_zone)
+        WHERE e.trip_count IS DISTINCT FROM o.trip_count
+          OR e.revenue IS DISTINCT FROM o.revenue
+          OR e.average_fare IS DISTINCT FROM o.average_fare""").fetchone()[0])
+        aggregation_failed = aggregation_mismatch_groups > 0
+        contract_failed = contract_failed or retention_failed or aggregation_failed
     # Stream stage outputs to Parquet inside DuckDB (no Python-side row materialization) and compute
     # an order-independent logical hash per table: row count + sum of per-row value hashes.
     # Values (decimals, nulls, dates) are hashed as values, never as file bytes.
@@ -678,15 +729,25 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
                  {"id":"left_join_row_count_conservation","severity":join_settings["cardinality_severity"],"passed":not conservation_failed,"input_rows":clean_n,"expected_rows":expected_diagnostic_n,"observed_rows":diagnostic_n},
                  {"id":"join_cardinality","severity":join_settings["cardinality_severity"],"passed":not cardinality_failed,"policy":join_settings["cardinality"],"multiple_match_input_rows":multi},
                  {"id":"join_key_non_null","severity":"block" if join_settings["key_non_null"] else "warn","passed":not bool(null_join_rows),"null_key_rows":null_join_rows,"key":join_key},
-                 {"id":"unmatched_lookup_keys","severity":"block" if join_settings["unmatched_policy"] == "block" else "info","passed":not unmatched_failed,"policy":join_settings["unmatched_policy"],"unmatched_rows":unmatched}],
+                 {"id":"unmatched_lookup_keys","severity":"block" if join_settings["unmatched_policy"] == "block" else "info","passed":not unmatched_failed,"policy":join_settings["unmatched_policy"],"unmatched_rows":unmatched}]
+                 + ([{"id":"cleaning_retention_completeness","severity":"block","passed":not retention_failed,
+                       "missing_expected_rows":retention_missing_rows,"unexpected_rows":retention_unexpected_rows,
+                       "duplicate_source_ordinals":retention_duplicate_ordinals},
+                     {"id":"aggregate_reconciliation","severity":"block","passed":not aggregation_failed,
+                       "mismatched_groups":aggregation_mismatch_groups}]
+                    if contract_version == "v2" else []),
       "evidence":{"matched_rows":matched,"unmatched_rows":unmatched,"multiple_match_input_rows":multi,
                   "affected_key": next(iter(injected_like_duplicates), None),
                   "key_multiplicities":{"lookup": duplicates, "original_reference": reference_counts},
                   "affected_input_rows": sum(input_counts_by_key.get(k, 0) for k in injected_like_duplicates),
                   "preexisting_source_violations":{"null_key_rows":reference_nulls,"duplicate_keys":preexisting_duplicates},
-                  "earliest_divergence":"trip_enriched" if contract_failed else None,
-                  "suspected_transformation":"pickup_zone_lookup_join" if contract_failed else None,
-                  "attribution":"inferred from join contract and cardinality evidence" if contract_failed else "none",
+                  "earliest_divergence":("clean_trips" if retention_failed else
+                    "diagnostic_join" if any(blocking_failures) else
+                    "daily_zone_metrics" if aggregation_failed else None),
+                  "suspected_transformation":("contract_v2_cleaning_predicate" if retention_failed else
+                    "pickup_zone_lookup_join" if any(blocking_failures) else
+                    "daily_zone_aggregation" if aggregation_failed else None),
+                  "attribution":("inferred from the first failed contract-v2 stage check" if contract_failed else "none"),
                   "diagnostic_limitations":["single batch run; no temporal divergence tracking", "join fault localization is not a root-cause accuracy benchmark"]},
       "expected_observed":{"expected_clean_output_rows":clean_n,"observed_diagnostic_output_rows":diagnostic_n,
                             "expected_row_inflation_from_new_duplicate_keys":expected_extra_rows,

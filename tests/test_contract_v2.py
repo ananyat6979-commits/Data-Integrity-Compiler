@@ -352,11 +352,17 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
             stage_result = run_stage_case(
                 tmp_path, stage_workspace, trips, lookup, "high", 11, fault_id=fault_id
             )
-            assert stage_result["publication_decision"] == "published"
+            assert stage_result["publication_decision"] == "blocked"
+            assert stage_result["current_run_id"] == stage_result["clean_run_id"]
+            failed_checks = {
+                check["id"] for check in stage_result["integrity_checks"] if not check["passed"]
+            }
             if fault_id == "aggregation_sum_to_mean":
+                assert failed_checks == {"aggregate_reconciliation"}
                 assert stage_result["removed_clean_rows"] == 0
                 assert stage_result["revenue_delta"] == "-15.00"
             else:
+                assert failed_checks == {"cleaning_retention_completeness"}
                 assert stage_result["removed_clean_rows"] > 0
                 assert Decimal(stage_result["revenue_delta"]) < 0
             assert list((stage_workspace / "execution").rglob("ground_truth*")) == []

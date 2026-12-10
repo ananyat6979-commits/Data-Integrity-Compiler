@@ -287,6 +287,12 @@ def run_stage_case(
         "clean_run_id": clean["run_id"],
         "observed_run_id": observed["run_id"],
         "publication_decision": observed["publication"]["decision"],
+        "current_run_id": observed["publication"]["pointer_after"],
+        "integrity_checks": [
+            {"id": check["id"], "passed": check["passed"]}
+            for check in observed["checks"]
+            if check["id"] in {"cleaning_retention_completeness", "aggregate_reconciliation"}
+        ],
         "removed_clean_rows": removed_rows,
         "revenue_delta": str(expected_metrics["revenue"].sum() - clean_metrics["revenue"].sum()),
     }
