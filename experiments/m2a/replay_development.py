@@ -9,7 +9,7 @@ import polars as pl
 
 from dic.pipeline import load_contract, run, sha256
 from experiments.m2a.diagnosis_methods import ReplayMeasurement
-from experiments.m2a.oracles import reference_daily_zone_metrics
+from experiments.m2a.oracles import reference_assess, reference_daily_zone_metrics
 from experiments.m2a.run_development_case import _prepare_execution
 from experiments.m2a.verify_v2_run import STAGE_COLUMNS, _compare, verify_v2_run
 
@@ -62,17 +62,55 @@ def replay_input(repository: Path, workspace: Path, *, stage: str,
     return ReplayMeasurement(residual=residual, peak_memory=observed["peak_memory"])
 
 
-def replay_aggregation(repository: Path, workspace: Path, *, source: Path, lookup: Path,
-                       reference_root: Path, reference_run: Path, observed_run: Path) -> ReplayMeasurement:
-    """Replace the terminal aggregate using the observed pre-aggregation checkpoint."""
+def _verify_transformation_inputs(source: Path, lookup: Path, reference_root: Path,
+                                  reference_run: Path, observed_run: Path) -> dict:
     observed = json.loads((observed_run / "report.json").read_text(encoding="utf-8"))
     if (sha256(source) != observed["source_artifacts"]["trips_sha256"]
             or sha256(lookup) != observed["source_artifacts"]["lookup_sha256"]):
-        raise ValueError("Aggregation replay must preserve the observed inputs")
+        raise ValueError("Transformation replay must preserve the observed inputs")
     reference = verify_v2_run(reference_root, reference_run, source, lookup)
     if reference["publication_decision"] != "published":
         raise ValueError("The trusted reference did not publish")
+    return observed
 
+
+def replay_cleaning(repository: Path, workspace: Path, *, source: Path, lookup: Path,
+                    reference_root: Path, reference_run: Path, observed_run: Path) -> ReplayMeasurement:
+    """Replace the row assessment and replay the production join and aggregation."""
+    observed = _verify_transformation_inputs(source, lookup, reference_root, reference_run, observed_run)
+    contract, schema, contract_hash = load_contract(repository, version="v2")
+    if contract_hash != observed["contract_hash"]:
+        raise ValueError("Cleaning replay requires the observed contract")
+
+    raw = pl.read_parquet(source)
+    canonical = {name.casefold(): name for name in schema["columns"]}
+    aliases = contract["normalization"]["column_aliases"]
+    normalized = {name: aliases.get(name) or canonical[name.casefold()] for name in raw.columns}
+    raw = raw.rename({name: target for name, target in normalized.items() if name != target})
+    assessment, _ = reference_assess(
+        raw.with_row_index("source_row_ordinal"), contract["cleaning"]["rules"],
+        observed["source_month"], contract["date_coverage"],
+    )
+    execution = _prepare_execution(repository, workspace)
+    checkpoint = execution / "reference_assessment.parquet"
+    assessment.select("source_row_ordinal", "first_failed_rule").write_parquet(checkpoint)
+    trial = run(source, lookup, execution, contract_version="v2", _reference_assessment=checkpoint)
+    trial_dir = execution / "data/runs" / trial["run_id"]
+    residual = {
+        "would_publish": int(trial["publication"]["decision"] != "published"),
+        "input_digest_mismatch": sum(
+            trial["source_artifacts"][artifact] != observed["source_artifacts"][artifact]
+            for artifact in ("trips_sha256", "lookup_sha256")
+        ),
+        **stage_residuals(reference_run, trial_dir),
+    }
+    return ReplayMeasurement(residual=residual, peak_memory=trial["peak_memory"])
+
+
+def replay_aggregation(repository: Path, workspace: Path, *, source: Path, lookup: Path,
+                       reference_root: Path, reference_run: Path, observed_run: Path) -> ReplayMeasurement:
+    """Replace the terminal aggregate using the observed pre-aggregation checkpoint."""
+    observed = _verify_transformation_inputs(source, lookup, reference_root, reference_run, observed_run)
     checkpoint = pl.read_parquet(observed_run / "diagnostic_join.parquet")
     replacement = reference_daily_zone_metrics(checkpoint.filter(pl.col("matched_key").is_not_null()))
     execution = _prepare_execution(repository, workspace)

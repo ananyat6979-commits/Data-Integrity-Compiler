@@ -463,13 +463,14 @@ _V1_FARE_AVERAGE = "avg(fare_decimal)::DECIMAL(18,6)"
 def run(trips_path: Path, lookup_path: Path, root: Path, fault_id: str | None = None,
        reference_lookup: Path | None = None, _test_failpoint: str | None = None,
        contract_version: str = "v1", *, _development_override: dict | None = None,
-       _reference_aggregate: Path | None = None) -> dict[str, Any]:
+       _reference_aggregate: Path | None = None, _reference_assessment: Path | None = None) -> dict[str, Any]:
     args = {"trips_path": str(trips_path.resolve()), "lookup_path": str(lookup_path.resolve()),
             "root": str(root.resolve()), "fault_id": fault_id,
             "reference_lookup": str(reference_lookup.resolve()) if reference_lookup else None,
             "test_failpoint": _test_failpoint, "contract_version": contract_version,
             "development_override": _development_override,
-            "reference_aggregate": str(_reference_aggregate.resolve()) if _reference_aggregate else None}
+            "reference_aggregate": str(_reference_aggregate.resolve()) if _reference_aggregate else None,
+            "reference_assessment": str(_reference_assessment.resolve()) if _reference_assessment else None}
     completed = subprocess.run([sys.executable, "-m", "dic.worker"], input=json.dumps(args),
                                text=True, capture_output=True, cwd=root)
     if completed.returncode:
@@ -483,11 +484,15 @@ def run(trips_path: Path, lookup_path: Path, root: Path, fault_id: str | None = 
 def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: str | None = None,
                    reference_lookup: Path | None = None, test_failpoint: str | None = None,
                    contract_version: str = "v1", *, development_override: dict | None = None,
-                   reference_aggregate: Path | None = None) -> dict[str, Any]:
-    if reference_aggregate is not None and (
-        contract_version != "v2" or development_override is not None or not reference_aggregate.is_file()
+                   reference_aggregate: Path | None = None, reference_assessment: Path | None = None
+                   ) -> dict[str, Any]:
+    replacements = [value for value in (reference_aggregate, reference_assessment) if value is not None]
+    if replacements and (
+        contract_version != "v2" or development_override is not None
+        or len(replacements) != 1 or not replacements[0].is_file()
+        or not replacements[0].resolve().is_relative_to(root.resolve())
     ):
-        raise ValueError("Aggregation replacement requires a v2 replay with one reference table")
+        raise ValueError("Stage replacement requires one reference table inside its v2 replay workspace")
     override_stage = None
     selected = []
     if development_override is not None:
@@ -581,7 +586,25 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
     zone_column = _quote_identifier("PULocationID")
     join_column = _quote_identifier(join_key)
     clean_select = f"SELECT *, CAST({zone_column} AS INTEGER) AS pickup_zone, CAST({join_column} AS INTEGER) AS join_key, CAST(date_trunc('day', try_cast({pickup_column} AS TIMESTAMP)) AS DATE) AS pickup_date, CAST({fare_column} AS DECIMAL(18,2)) AS fare_decimal FROM raw"
-    con.execute(f"CREATE TEMP TABLE assessed AS SELECT *, {first_failure_sql} AS first_failed_rule FROM ({clean_select}) clean_source", case_params)
+    if reference_assessment is None:
+        con.execute(f"CREATE TEMP TABLE assessed AS SELECT *, {first_failure_sql} AS first_failed_rule FROM ({clean_select}) clean_source", case_params)
+    else:
+        con.execute("""CREATE TEMP TABLE reference_assessed AS
+          SELECT source_row_ordinal::BIGINT AS source_row_ordinal,
+          first_failed_rule::VARCHAR AS first_failed_rule FROM read_parquet(?)""",
+                    [str(reference_assessment.resolve())])
+        total, distinct_ordinals, lower, upper = con.execute("""SELECT count(*),
+          count(DISTINCT source_row_ordinal), min(source_row_ordinal), max(source_row_ordinal)
+          FROM reference_assessed""").fetchone()
+        if (total != source_rows or distinct_ordinals != source_rows
+                or (source_rows > 0 and (lower, upper) != (0, source_rows - 1))):
+            raise ValueError("Reference assessment must cover each input ordinal exactly once")
+        rule_ids = [rule["id"] for rule in cleaning_rules]
+        if con.execute("""SELECT 1 FROM reference_assessed WHERE first_failed_rule IS NOT NULL
+          AND NOT contains(?::VARCHAR[], first_failed_rule) LIMIT 1""", [rule_ids]).fetchone():
+            raise ValueError("Reference assessment contains an undeclared cleaning rule")
+        con.execute(f"""CREATE TEMP TABLE assessed AS SELECT clean_source.*, r.first_failed_rule
+          FROM ({clean_select}) clean_source JOIN reference_assessed r USING (source_row_ordinal)""")
     con.execute("CREATE TEMP VIEW clean AS SELECT * FROM assessed WHERE first_failed_rule IS NULL")
     rejected_by_rule = {rule_id: count for rule_id, count in con.execute("SELECT first_failed_rule, count(*) FROM assessed WHERE first_failed_rule IS NOT NULL GROUP BY 1").fetchall()}
     rejected_by_rule = {rule["id"]: int(rejected_by_rule.get(rule["id"], 0)) for rule in cleaning_rules}

@@ -82,8 +82,8 @@ def _rule_predicate(frame: pl.DataFrame, rule: dict[str, Any]) -> pl.Expr:
     raise ValueError(f"Unsupported reference cleaning operator: {operator}")
 
 
-def reference_clean(source: pl.DataFrame, rules: list[dict[str, Any]], month: str,
-                    date_coverage: dict[str, Any] | None = None) -> tuple[pl.DataFrame, dict[str, int]]:
+def reference_assess(source: pl.DataFrame, rules: list[dict[str, Any]], month: str,
+                     date_coverage: dict[str, Any] | None = None) -> tuple[pl.DataFrame, dict[str, int]]:
     ordered_rules = list(rules)
     predicates = [_rule_predicate(source, rule) for rule in ordered_rules]
     if date_coverage is not None:
@@ -108,8 +108,13 @@ def reference_clean(source: pl.DataFrame, rules: list[dict[str, Any]], month: st
         "first_failed_rule"
     ).len().iter_rows():
         counts[rule_id] = count
-    cleaned = assessed.filter(pl.col("first_failed_rule").is_null())
-    return cleaned, counts
+    return assessed, counts
+
+
+def reference_clean(source: pl.DataFrame, rules: list[dict[str, Any]], month: str,
+                    date_coverage: dict[str, Any] | None = None) -> tuple[pl.DataFrame, dict[str, int]]:
+    assessed, counts = reference_assess(source, rules, month, date_coverage)
+    return assessed.filter(pl.col("first_failed_rule").is_null()), counts
 
 
 def reference_timestamp_offset(source: pl.DataFrame, minutes: int,

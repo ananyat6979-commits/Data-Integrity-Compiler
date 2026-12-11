@@ -30,7 +30,9 @@ def main() -> None:
                                 args.get("test_failpoint"), args.get("contract_version", "v1"),
                                 development_override=args.get("development_override"),
                                 reference_aggregate=Path(args["reference_aggregate"])
-                                if args.get("reference_aggregate") else None)
+                                if args.get("reference_aggregate") else None,
+                                reference_assessment=Path(args["reference_assessment"])
+                                if args.get("reference_assessment") else None)
     except Exception as exc:
         current = root / "data" / "published" / "CURRENT"
         selected = None

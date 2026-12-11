@@ -20,7 +20,7 @@ from experiments.m2a.compare_development_detectors import _failure_observations,
 from experiments.m2a.detector_methods import FULL_CHECKS
 from experiments.m2a.development_ledger import _artifacts, read_records
 from experiments.m2a.diagnosis_methods import BASELINES, STAGES, Intervention, compare_replays
-from experiments.m2a.replay_development import replay_aggregation, replay_input, stage_residuals
+from experiments.m2a.replay_development import replay_aggregation, replay_cleaning, replay_input, stage_residuals
 from experiments.m2a.verify_v2_run import STAGE_COLUMNS
 
 
@@ -115,7 +115,13 @@ def _retained_replay(record: dict, clean: dict, observed: dict | None, diagnoses
         fingerprint = observed["logical_output_hashes"]
         trusted_fingerprint = clean["logical_output_hashes"]
         upstream = ("clean_trips", "diagnostic_join", "trip_enriched")
-        if (all(fingerprint.get(name) == trusted_fingerprint.get(name) for name in upstream)
+        if (fingerprint.get("clean_trips") != trusted_fingerprint.get("clean_trips")
+                and diagnoses["observed_divergence"]["top_stage"] == "cleaning"):
+            interventions["cleaning"] = Intervention("replace_transformation", lambda: replay_cleaning(
+                root, scratch / ("repair-" + record["attempt"]), source=source, lookup=lookup,
+                reference_root=root, reference_run=reference_run, observed_run=observed_run,
+            ))
+        elif (all(fingerprint.get(name) == trusted_fingerprint.get(name) for name in upstream)
                 and fingerprint.get("daily_zone_metrics") != trusted_fingerprint.get("daily_zone_metrics")):
             interventions["aggregation"] = Intervention("replace_transformation", lambda: replay_aggregation(
                 root, scratch / ("repair-" + record["attempt"]), source=source, lookup=lookup,

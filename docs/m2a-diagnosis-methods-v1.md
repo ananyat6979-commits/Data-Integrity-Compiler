@@ -13,6 +13,8 @@ For development data faults, retain the observed execution and independently tru
 
 For aggregation replacement, Polars recomputes the grouped table from the observed diagnostic join. The worker validates the replacement and makes the publication decision in new scratch storage. Replay compares every stage against the independently reconciled control and checks that the replacement did not change the observed upstream rows.
 
+For cleaning replacement, Polars reassesses every row of the unchanged source. The worker requires exactly one assessment per source ordinal and accepts only declared rule identifiers. It uses that assessment to run the original join, aggregation, and publication checks. Replay compares every resulting stage with the trusted control.
+
 ~~~text
 python -m experiments.m2a.compare_development_diagnosis --journal path/to/development.jsonl
 python -m experiments.m2a.compare_development_diagnosis --journal path/to/development.jsonl --retained-attempts path/to/attempts --trusted-raw data/raw
@@ -20,4 +22,4 @@ python -m experiments.m2a.compare_development_diagnosis --journal path/to/develo
 
 The [four-case Kaggle development pilot](https://www.kaggle.com/code/ananyatiwari0212/dic-m2a-compact-pilot-35a6293) triggered diagnosis in all four cases. Observed and reference-assisted divergence both ranked ingestion for duplicate records, cleaning for the fare threshold, aggregation for sum to mean, and join for the duplicate lookup. The compact journal has fingerprints and reports. Its execution files are unavailable, so the replay arm abstained for those archived cases.
 
-The current worker integration supports trusted source, lookup, and aggregation replacement. Replaying cleaning and join transformations requires validated stage checkpoints and a downstream replay path. The remaining development comparison and held-out evaluation still require those interventions, reviewed definitions, and the experimental freeze.
+The current worker integration supports the four development interventions. A join transformation replacement still needs a validated stage checkpoint and downstream replay path for the wrong-key mechanism. The full matrix needs reviewed definitions, the experimental freeze, and verified results.

@@ -16,7 +16,7 @@ import dic.pipeline as pipeline
 from dic.pipeline import build_v2_source_provenance, load_contract, run
 from experiments.m2a.run_development_case import run_ingestion_case, run_lookup_case, run_stage_case
 from experiments.m2a.development_ledger import execute_or_resume
-from experiments.m2a.replay_development import replay_aggregation, replay_input
+from experiments.m2a.replay_development import replay_aggregation, replay_cleaning, replay_input
 from experiments.m2a.run_exact_controls import control_months, run_controls
 from experiments.m2a.verify_exact_controls import verify_control_journal
 from experiments.m2a.verify_v2_run import verify_v2_run
@@ -448,6 +448,22 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
                 assert failed_checks == {"cleaning_retention_completeness"}
                 assert stage_result["removed_clean_rows"] > 0
                 assert Decimal(stage_result["revenue_delta"]) < 0
+                stage_root = stage_workspace / "execution"
+                repairs = stage_root / "data/runs"
+                replay = replay_cleaning(
+                    tmp_path, tmp_path / "replaced-cleaning", source=trips, lookup=lookup,
+                    reference_root=stage_root, reference_run=repairs / stage_result["clean_run_id"],
+                    observed_run=repairs / stage_result["observed_run_id"],
+                )
+                assert all(count == 0 for count in replay.residual.values())
+                replay_root = tmp_path / "replaced-cleaning" / "execution"
+                pointer = replay_root / "data/published/CURRENT"
+                saved_pointer = pointer.read_bytes()
+                incomplete = replay_root / "incomplete_assessment.parquet"
+                pl.read_parquet(replay_root / "reference_assessment.parquet").head(1).write_parquet(incomplete)
+                with pytest.raises(RuntimeError, match="must cover each input ordinal exactly once"):
+                    run(trips, lookup, replay_root, contract_version="v2", _reference_assessment=incomplete)
+                assert pointer.read_bytes() == saved_pointer
             assert list((stage_workspace / "execution").rglob("ground_truth*")) == []
             assert (stage_workspace / "evaluator/ground_truth.stage.json").is_file()
         assert original_pointer.read_bytes() == original
