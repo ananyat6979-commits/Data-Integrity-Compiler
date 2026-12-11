@@ -14,7 +14,8 @@ import polars as pl
 
 import dic.pipeline as pipeline
 from dic.pipeline import build_v2_source_provenance, load_contract, run
-from experiments.m2a.run_development_case import run_ingestion_case, run_lookup_case, run_stage_case
+from experiments.m2a.compare_development_diagnosis import compare_development_diagnosis
+from experiments.m2a.run_development_case import _identity, run_ingestion_case, run_lookup_case, run_stage_case
 from experiments.m2a.development_ledger import execute_or_resume
 from experiments.m2a.replay_development import replay_aggregation, replay_cleaning, replay_input
 from experiments.m2a.run_exact_controls import control_months, run_controls
@@ -290,7 +291,7 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
     yaml_text = re.sub(r"(?m)^  sha256: [a-f0-9]{64}$",
                        f"  sha256: {pipeline._normalized_json_sha256(audit_path)}", yaml_text, count=1)
     yaml_path.write_text(yaml_text, encoding="utf-8")
-    lookup = tmp_path / "lookup.csv"
+    lookup = tmp_path / "taxi_zone_lookup.csv"
     lookup.write_text(
         "LocationID,Borough,Zone,service_zone\n1,Manhattan,Alpha,Yellow\n2,Queens,Beta,Boro\n",
         encoding="utf-8",
@@ -384,7 +385,8 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
 
         attempts = tmp_path / "ingestion-attempts"
         journal = tmp_path / "ingestion.jsonl"
-        identity = {"case": "duplicate-ingestion"}
+        identity = _identity(SimpleNamespace(repository=tmp_path, case="duplicate-ingestion",
+                                            severity="low", seed=11, source=trips, lookup=lookup))
         rejected = execute_or_resume(
             attempts, journal, identity,
             lambda attempt: run_ingestion_case(tmp_path, attempt, trips, lookup, "low", 11),
@@ -409,15 +411,17 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
         assert failure_report["source_audit_observations"] == {
             "expected_rows": 6, "observed_rows": 7, "schema_matches": True, "content_matches": False,
         }
-        replay = replay_input(
-            tmp_path, tmp_path / "replaced-source", stage="ingestion",
-            source=intake / "observed-source" / trips.name, lookup=lookup,
-            trusted_source=trips, trusted_lookup=lookup, reference_root=intake,
-            reference_run=intake / "data/runs" / rejected["clean_run_id"],
-        )
-        assert all(count == 0 for count in replay.residual.values())
-        assert replay.peak_memory["scope"] == "dedicated_experiment_process"
-        assert (intake / "data/published/CURRENT").is_file()
+        intake_current = intake / "data/published/CURRENT"
+        before_replay = intake_current.read_bytes()
+        comparison = compare_development_diagnosis(journal, retained=attempts, trusted_raw=tmp_path)
+        assert comparison["alerted_cases"] == 1
+        observed_diagnoses = comparison["development_diagnosis"][0]["diagnoses"]
+        assert observed_diagnoses["observed_divergence"]["top_stage"] == "ingestion"
+        replay = observed_diagnoses["counterfactual_replay"]
+        assert replay["status"] == "resolved" and replay["top_stage"] == "ingestion"
+        assert all(count == 0 for count in replay["attempts"][0]["residual"].values())
+        assert replay["attempts"][0]["peak_memory"]["scope"] == "dedicated_experiment_process"
+        assert intake_current.read_bytes() == before_replay
         assert list(intake.rglob("ground_truth*")) == []
         assert (ingestion / "evaluator/ground_truth.ingestion.json").is_file()
         assert original_pointer.read_bytes() == original
