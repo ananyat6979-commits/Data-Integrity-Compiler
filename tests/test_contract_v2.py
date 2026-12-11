@@ -16,6 +16,7 @@ import dic.pipeline as pipeline
 from dic.pipeline import build_v2_source_provenance, load_contract, run
 from experiments.m2a.run_development_case import run_ingestion_case, run_lookup_case, run_stage_case
 from experiments.m2a.development_ledger import execute_or_resume
+from experiments.m2a.replay_development_inputs import replay_input
 from experiments.m2a.run_exact_controls import control_months, run_controls
 from experiments.m2a.verify_exact_controls import verify_control_journal
 from experiments.m2a.verify_v2_run import verify_v2_run
@@ -369,6 +370,15 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
         assert observed_report["checks"][0]["passed"] is False
         assert list(isolated.rglob("ground_truth*")) == []
         assert original_pointer.read_bytes() == original
+        previous = (isolated / "data/published/CURRENT").read_bytes()
+        restored_lookup = replay_input(
+            tmp_path, tmp_path / "replaced-lookup", stage="join",
+            source=trips, lookup=isolated / "observed_lookup.csv",
+            trusted_source=trips, trusted_lookup=lookup, reference_root=isolated,
+            reference_run=isolated / "data/runs" / result["clean_run_id"],
+        )
+        assert all(count == 0 for count in restored_lookup.residual.values())
+        assert (isolated / "data/published/CURRENT").read_bytes() == previous
         with pytest.raises(FileExistsError):
             run_lookup_case(tmp_path, workspace, trips, lookup, "medium", 11)
 
@@ -399,6 +409,15 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
         assert failure_report["source_audit_observations"] == {
             "expected_rows": 6, "observed_rows": 7, "schema_matches": True, "content_matches": False,
         }
+        replay = replay_input(
+            tmp_path, tmp_path / "replaced-source", stage="ingestion",
+            source=intake / "observed-source" / trips.name, lookup=lookup,
+            trusted_source=trips, trusted_lookup=lookup, reference_root=intake,
+            reference_run=intake / "data/runs" / rejected["clean_run_id"],
+        )
+        assert all(count == 0 for count in replay.residual.values())
+        assert replay.peak_memory["scope"] == "dedicated_experiment_process"
+        assert (intake / "data/published/CURRENT").is_file()
         assert list(intake.rglob("ground_truth*")) == []
         assert (ingestion / "evaluator/ground_truth.ingestion.json").is_file()
         assert original_pointer.read_bytes() == original

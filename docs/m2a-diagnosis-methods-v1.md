@@ -1,0 +1,21 @@
+# M2a development diagnosis methods v1
+
+The full system alert selects the common cases for diagnosis. Each baseline runs in a subprocess with only the evidence listed below. The evaluator attaches case labels after diagnosis.
+
+| Method | Input and ranking |
+| --- | --- |
+| Lineage only | Use the fixed stage graph. Rank nearest to the published result first, starting at aggregation. |
+| Observed divergence | Map failed runtime checks to their emitting stages. Rank flagged stages in pipeline order. |
+| Reference-assisted divergence | Compare the observed source identity and stage fingerprints with the trusted controls. Rank differing stages in pipeline order. If an earlier stage lacks evidence, report ambiguity without choosing a top stage. Compare the diagnostic join before publication suppression. |
+| Counterfactual replay | Consider candidates in reference rank, then observed rank, then remaining pipeline order. Try at most one eligible intervention per stage and four total. Record elapsed time, peak working set when available, failures, and residual counts. Stop when every required oracle property has a measured zero residual. |
+
+For development data faults, retain the observed execution and independently trusted original inputs. The replay checks the original execution hashes, worker and pipeline code hashes, Python and engine versions, and platform. It changes one input identified by its differing digest. The same v2 worker reruns the pipeline in a new workspace. The evaluator independently reconciles the trusted reference and compares all four replay output tables by row multiplicity. It also records whether the replacement run would publish and whether its input digests match the trusted inputs.
+
+~~~text
+python -m experiments.m2a.compare_development_diagnosis --journal path/to/development.jsonl
+python -m experiments.m2a.compare_development_diagnosis --journal path/to/development.jsonl --retained-attempts path/to/attempts --trusted-raw data/raw
+~~~
+
+The [four-case Kaggle development pilot](https://www.kaggle.com/code/ananyatiwari0212/dic-m2a-compact-pilot-35a6293) triggered diagnosis in all four cases. Observed and reference-assisted divergence both ranked ingestion for duplicate records, cleaning for the fare threshold, aggregation for sum to mean, and join for the duplicate lookup. The compact journal has fingerprints and reports. Its execution files are unavailable, so the replay arm abstained for those archived cases.
+
+The current worker integration supports trusted source and lookup replacement. Code-stage replacement requires a worker interface for independently verified stage checkpoints. The remaining development comparison and held-out evaluation still require that interface, eligible intervention runs, reviewed definitions, and the experimental freeze.
