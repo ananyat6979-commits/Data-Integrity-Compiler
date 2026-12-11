@@ -9,7 +9,9 @@ import pytest
 ROOT = Path(__file__).parents[1]
 
 
-@pytest.mark.parametrize("name", ["kaggle_m2a_v2_smoke", "kaggle_m2a_storage_pilot"])
+@pytest.mark.parametrize("name", [
+    "kaggle_m2a_v2_smoke", "kaggle_m2a_storage_pilot", "kaggle_m2a_exact_controls",
+])
 def test_kaggle_notebook_code_cells_compile(name):
     notebook_path = ROOT / "experiments/kaggle_upload" / f"{name}.ipynb"
     notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
