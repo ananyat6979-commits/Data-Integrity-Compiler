@@ -394,7 +394,11 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
         assert rejected["current_run_id"] == rejected["clean_run_id"]
         intake = ingestion / "execution"
         failure = intake / "data/failures" / (rejected["failure_id"] + ".json")
-        assert json.loads(failure.read_text(encoding="utf-8"))["error_type"] == "SourceAuditMismatch"
+        failure_report = json.loads(failure.read_text(encoding="utf-8"))
+        assert failure_report["error_type"] == "SourceAuditMismatch"
+        assert failure_report["source_audit_observations"] == {
+            "expected_rows": 6, "observed_rows": 7, "schema_matches": True, "content_matches": False,
+        }
         assert list(intake.rglob("ground_truth*")) == []
         assert (ingestion / "evaluator/ground_truth.ingestion.json").is_file()
         assert original_pointer.read_bytes() == original

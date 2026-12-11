@@ -26,7 +26,7 @@
 
 - The 48-file source manifest was reopened and validated locally on 2026-12-10 against the raw directory. All files matched the pinned SHA-256, byte size, row count, physical schema and cohort. The regenerated manifest digest was `11db74829a7820870666a5ada355ce3f684366ec038446ebd9647b9996283b71`, identical to the pinned digest. The separate `--verify-only` mode checks manifest structure, digest, contract hash and audit consistency, but does not reopen Parquet or independently reproduce row-level results.
 - Extend resumption to the benchmark matrix and enforce the access boundary for all comparison methods. The four development cases now reach the worker. The held-out execution path still requires implementation and the protocol freeze before any held-out evaluation.
-- Implement and freeze the production-available integrity checks from independently justified rules, then exercise detection and diagnosis methods separately. Distribution alerts remain disabled under protocol v1.2 and are not a blocker for the current scope.
+- The four detection arms now run on compact development records with allowlisted input in separate processes. The storage pilot exercises each arm. Review the [detection method definitions](m2a-detection-methods-v1.md) before freezing them. Additional production checks, the four diagnosis arms, and the complete evaluation remain open. Distribution alerts remain disabled under protocol v1.2.
 - Build resumable per-case evaluation, metrics and the results verifier only after hook and detector fixtures pass. M2a remains unfrozen and unevaluated.
 
 Protocol v1.2 and the D9 deferral are adopted on `main`; the full M2a protocol remains unfrozen until the remaining oracle and catalog review gates pass.

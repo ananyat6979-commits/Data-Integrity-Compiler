@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from dic.pipeline import run_in_process
+from dic.pipeline import SourceAuditMismatch, run_in_process
 
 
 def _deny_ground_truth(event: str, args: tuple[object, ...]) -> None:
@@ -51,6 +51,8 @@ def main() -> None:
                   "error_type": type(exc).__name__, "error": str(exc),
                   "current_run_id": selected,
                   "staging_artifacts": [p.name for p in failed_paths[0].iterdir()] if failed_paths else []}
+        if isinstance(exc, SourceAuditMismatch):
+            record["source_audit_observations"] = exc.observations
         (failures / f"{failure_id}.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
         for path in failed_paths:
             shutil.rmtree(path, ignore_errors=True)

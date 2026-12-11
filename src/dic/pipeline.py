@@ -236,6 +236,10 @@ def load_contract(root: Path, version: str = "v1") -> tuple[dict[str, Any], dict
 class SourceAuditMismatch(ValueError):
     """A source file failed verification against its pinned identity."""
 
+    def __init__(self, message: str, *, observations: dict[str, Any]):
+        super().__init__(message)
+        self.observations = observations
+
 
 def build_v2_source_provenance(root: Path, source_path: Path, month: str,
                                observed_columns: list[dict[str, str]], row_count: int) -> dict[str, Any]:
@@ -253,11 +257,14 @@ def build_v2_source_provenance(root: Path, source_path: Path, month: str,
     observed_signature = hashlib.sha256(json.dumps(
         observed_columns, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     expected_cohort = next(item for item in audit["cohorts"] if item["cohort_id"] == record["cohort_id"])
-    if (sha256(path) != record["sha256"] or path.stat().st_size != record["bytes"]
-            or row_count != record["rows"] or observed_signature != record["schema_signature"]
-            or observed_columns != expected_cohort["columns"]):
+    schema_matches = (observed_signature == record["schema_signature"]
+                      and observed_columns == expected_cohort["columns"])
+    content_matches = sha256(path) == record["sha256"] and path.stat().st_size == record["bytes"]
+    if not (content_matches and row_count == record["rows"] and schema_matches):
         raise SourceAuditMismatch(
-            f"Source bytes, row count, or physical schema differ from the pinned audit for {month}"
+            f"Source bytes, row count, or physical schema differ from the pinned audit for {month}",
+            observations={"expected_rows": record["rows"], "observed_rows": row_count,
+                          "schema_matches": schema_matches, "content_matches": content_matches},
         )
     normalization = contract["normalization"]
     aliases = normalization["column_aliases"]
