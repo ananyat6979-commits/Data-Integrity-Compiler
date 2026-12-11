@@ -28,7 +28,9 @@ def main() -> None:
         result = run_in_process(Path(args["trips_path"]), Path(args["lookup_path"]), root,
                                 args.get("fault_id"), Path(args["reference_lookup"]) if args.get("reference_lookup") else None,
                                 args.get("test_failpoint"), args.get("contract_version", "v1"),
-                                development_override=args.get("development_override"))
+                                development_override=args.get("development_override"),
+                                reference_aggregate=Path(args["reference_aggregate"])
+                                if args.get("reference_aggregate") else None)
     except Exception as exc:
         current = root / "data" / "published" / "CURRENT"
         selected = None

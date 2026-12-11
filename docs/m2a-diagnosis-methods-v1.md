@@ -11,6 +11,8 @@ The full system alert selects the common cases for diagnosis. Each baseline runs
 
 For development data faults, retain the observed execution and independently trusted original inputs. The replay checks the original execution hashes, worker and pipeline code hashes, Python and engine versions, and platform. It changes one input identified by its differing digest. The same v2 worker reruns the pipeline in a new workspace. The evaluator independently reconciles the trusted reference and compares all four replay output tables by row multiplicity. It also records whether the replacement run would publish and whether its input digests match the trusted inputs.
 
+For aggregation replacement, Polars recomputes the grouped table from the observed diagnostic join. The worker validates the replacement and makes the publication decision in new scratch storage. Replay compares every stage against the independently reconciled control and checks that the replacement did not change the observed upstream rows.
+
 ~~~text
 python -m experiments.m2a.compare_development_diagnosis --journal path/to/development.jsonl
 python -m experiments.m2a.compare_development_diagnosis --journal path/to/development.jsonl --retained-attempts path/to/attempts --trusted-raw data/raw
@@ -18,4 +20,4 @@ python -m experiments.m2a.compare_development_diagnosis --journal path/to/develo
 
 The [four-case Kaggle development pilot](https://www.kaggle.com/code/ananyatiwari0212/dic-m2a-compact-pilot-35a6293) triggered diagnosis in all four cases. Observed and reference-assisted divergence both ranked ingestion for duplicate records, cleaning for the fare threshold, aggregation for sum to mean, and join for the duplicate lookup. The compact journal has fingerprints and reports. Its execution files are unavailable, so the replay arm abstained for those archived cases.
 
-The current worker integration supports trusted source and lookup replacement. Code-stage replacement requires a worker interface for independently verified stage checkpoints. The remaining development comparison and held-out evaluation still require that interface, eligible intervention runs, reviewed definitions, and the experimental freeze.
+The current worker integration supports trusted source, lookup, and aggregation replacement. Replaying cleaning and join transformations requires validated stage checkpoints and a downstream replay path. The remaining development comparison and held-out evaluation still require those interventions, reviewed definitions, and the experimental freeze.

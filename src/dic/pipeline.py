@@ -462,12 +462,14 @@ _V1_FARE_AVERAGE = "avg(fare_decimal)::DECIMAL(18,6)"
 
 def run(trips_path: Path, lookup_path: Path, root: Path, fault_id: str | None = None,
        reference_lookup: Path | None = None, _test_failpoint: str | None = None,
-       contract_version: str = "v1", *, _development_override: dict | None = None) -> dict[str, Any]:
+       contract_version: str = "v1", *, _development_override: dict | None = None,
+       _reference_aggregate: Path | None = None) -> dict[str, Any]:
     args = {"trips_path": str(trips_path.resolve()), "lookup_path": str(lookup_path.resolve()),
             "root": str(root.resolve()), "fault_id": fault_id,
             "reference_lookup": str(reference_lookup.resolve()) if reference_lookup else None,
             "test_failpoint": _test_failpoint, "contract_version": contract_version,
-            "development_override": _development_override}
+            "development_override": _development_override,
+            "reference_aggregate": str(_reference_aggregate.resolve()) if _reference_aggregate else None}
     completed = subprocess.run([sys.executable, "-m", "dic.worker"], input=json.dumps(args),
                                text=True, capture_output=True, cwd=root)
     if completed.returncode:
@@ -480,7 +482,12 @@ def run(trips_path: Path, lookup_path: Path, root: Path, fault_id: str | None = 
 
 def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: str | None = None,
                    reference_lookup: Path | None = None, test_failpoint: str | None = None,
-                   contract_version: str = "v1", *, development_override: dict | None = None) -> dict[str, Any]:
+                   contract_version: str = "v1", *, development_override: dict | None = None,
+                   reference_aggregate: Path | None = None) -> dict[str, Any]:
+    if reference_aggregate is not None and (
+        contract_version != "v2" or development_override is not None or not reference_aggregate.is_file()
+    ):
+        raise ValueError("Aggregation replacement requires a v2 replay with one reference table")
     override_stage = None
     selected = []
     if development_override is not None:
@@ -704,10 +711,20 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
             f"THEN {mean_at_cents} ELSE {revenue} END"
         )
         revenue_params = [selected]
-    con.execute(f"""CREATE TABLE daily_zone_metrics AS SELECT pickup_date, pickup_zone,
-      count(*)::BIGINT AS trip_count, {revenue} AS revenue,
-      {fare_average} AS average_fare
-      FROM diagnostic WHERE matched_key IS NOT NULL GROUP BY 1,2 ORDER BY 1,2""", revenue_params)
+    if reference_aggregate is None:
+        con.execute(f"""CREATE TABLE daily_zone_metrics AS SELECT pickup_date, pickup_zone,
+          count(*)::BIGINT AS trip_count, {revenue} AS revenue,
+          {fare_average} AS average_fare
+          FROM diagnostic WHERE matched_key IS NOT NULL GROUP BY 1,2 ORDER BY 1,2""", revenue_params)
+    else:
+        con.execute("""CREATE TABLE daily_zone_metrics AS
+          SELECT pickup_date::DATE AS pickup_date, pickup_zone::INTEGER AS pickup_zone,
+            trip_count::BIGINT AS trip_count, revenue::DECIMAL(18,2) AS revenue,
+            average_fare::DECIMAL(18,6) AS average_fare FROM read_parquet(?)""",
+                    [str(reference_aggregate.resolve())])
+        if con.execute("""SELECT 1 FROM daily_zone_metrics
+          GROUP BY pickup_date, pickup_zone HAVING count(*) > 1 LIMIT 1""").fetchone():
+            raise ValueError("Reference aggregate contains duplicate date and zone keys")
     aggregation_mismatch_groups = 0
     aggregation_failed = False
     if contract_version == "v2":

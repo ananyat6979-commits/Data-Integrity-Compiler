@@ -20,7 +20,7 @@ from experiments.m2a.compare_development_detectors import _failure_observations,
 from experiments.m2a.detector_methods import FULL_CHECKS
 from experiments.m2a.development_ledger import _artifacts, read_records
 from experiments.m2a.diagnosis_methods import BASELINES, STAGES, Intervention, compare_replays
-from experiments.m2a.replay_development_inputs import replay_input, stage_residuals
+from experiments.m2a.replay_development import replay_aggregation, replay_input, stage_residuals
 from experiments.m2a.verify_v2_run import STAGE_COLUMNS
 
 
@@ -102,6 +102,8 @@ def _retained_replay(record: dict, clean: dict, observed: dict | None, diagnoses
                                  + diagnoses["observed_divergence"]["ranking"] + list(STAGES)))
     reference_run = root / "data/runs" / clean["run_id"]
     interventions = {}
+    observed_run = root / "data/runs" / observed["run_id"] if observed else None
+    measured_before = {}
     if source_changed != lookup_changed:
         stage = "ingestion" if source_changed else "join"
         interventions[stage] = Intervention("replace_input", lambda: replay_input(
@@ -109,14 +111,25 @@ def _retained_replay(record: dict, clean: dict, observed: dict | None, diagnoses
             source=source, lookup=lookup, trusted_source=trusted_source, trusted_lookup=trusted_lookup,
             reference_root=root, reference_run=reference_run,
         ))
+    elif not source_changed and not lookup_changed and observed_run is not None and observed is not None:
+        fingerprint = observed["logical_output_hashes"]
+        trusted_fingerprint = clean["logical_output_hashes"]
+        upstream = ("clean_trips", "diagnostic_join", "trip_enriched")
+        if (all(fingerprint.get(name) == trusted_fingerprint.get(name) for name in upstream)
+                and fingerprint.get("daily_zone_metrics") != trusted_fingerprint.get("daily_zone_metrics")):
+            interventions["aggregation"] = Intervention("replace_transformation", lambda: replay_aggregation(
+                root, scratch / ("repair-" + record["attempt"]), source=source, lookup=lookup,
+                reference_root=root, reference_run=reference_run, observed_run=observed_run,
+            ))
+            measured_before["upstream_checkpoint_changes"] = 0
     if not interventions:
         return {"status": "unavailable", "top_stage": None, "attempts": [],
-                "reason": "no_single_trusted_input_replacement"}
+                "reason": "no_available_single_stage_replacement"}
     pre_replay = {
-        "input_digest_mismatch": 1,
+        "input_digest_mismatch": int(source_changed) + int(lookup_changed),
         "would_publish": int(observed is None or observed["publication"]["decision"] != "published"),
-        **(stage_residuals(reference_run, root / "data/runs" / observed["run_id"])
-           if observed else dict.fromkeys(STAGE_COLUMNS)),
+        **(stage_residuals(reference_run, observed_run) if observed_run else dict.fromkeys(STAGE_COLUMNS)),
+        **measured_before,
     }
     return compare_replays(ranking, interventions, pre_replay)
 
