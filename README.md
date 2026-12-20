@@ -2,6 +2,14 @@
 
 A local, reproducible NYC TLC pipeline demonstrating two distinct kinds of evidence: a lookup uniqueness contract violation and measured downstream impact from an exact duplicated lookup row. This is a plumbing and attribution test, **not** a detection-recall, false-alarm-rate, or root-cause-accuracy benchmark.
 
+## Start here
+
+| If you want to… | Open |
+| --- | --- |
+| Inspect the measured impact of the duplicate lookup row | [M1 result](#m1-result-summary) · [Archived evidence](results/m1) |
+| Run the small fixture suite or reproduce the full experiment | [Setup and data](#setup-and-data) · [Run the experiment](#run-the-experiment) |
+| See how a blocked run preserves the previous output | [Safe publication and reports](#safe-publication-and-reports) · [Pipeline code](src/dic/pipeline.py) |
+
 ## M1 result summary
 
 The supplied Kaggle reports record the January 2024 clean fingerprint (`rows=2870188;logical_hash=26490451740393269596323632`). The injected duplicate lookup row produced 50 extra rows and a $4,134.35 revenue delta across 22 daily-zone groups. The fault run was blocked and the last-known-good publication remained selected. Four clean-control runs cover only three distinct month-periods, so they are regression controls, not a low false-alarm estimate. The M1.1 Kaggle Linux runs measured 3.23 to 3.83 GB peak process working set for clean runs and 2.74 GB for the fault run using `ru_maxrss`; these process high-water measurements do not represent total system or container memory and should not be compared directly with another platform. The evidence package includes both historical contract files, so the verifier can check the reports against the bundled contract. It checks internal consistency and recorded aggregates, but cannot reproduce row-level results without the Parquet files; see [M1 evidence package status](results/m1/README.md).
