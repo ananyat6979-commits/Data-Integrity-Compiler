@@ -463,14 +463,16 @@ _V1_FARE_AVERAGE = "avg(fare_decimal)::DECIMAL(18,6)"
 def run(trips_path: Path, lookup_path: Path, root: Path, fault_id: str | None = None,
        reference_lookup: Path | None = None, _test_failpoint: str | None = None,
        contract_version: str = "v1", *, _development_override: dict | None = None,
-       _reference_aggregate: Path | None = None, _reference_assessment: Path | None = None) -> dict[str, Any]:
+       _reference_aggregate: Path | None = None, _reference_assessment: Path | None = None,
+       _reference_join: Path | None = None) -> dict[str, Any]:
     args = {"trips_path": str(trips_path.resolve()), "lookup_path": str(lookup_path.resolve()),
             "root": str(root.resolve()), "fault_id": fault_id,
             "reference_lookup": str(reference_lookup.resolve()) if reference_lookup else None,
             "test_failpoint": _test_failpoint, "contract_version": contract_version,
             "development_override": _development_override,
             "reference_aggregate": str(_reference_aggregate.resolve()) if _reference_aggregate else None,
-            "reference_assessment": str(_reference_assessment.resolve()) if _reference_assessment else None}
+            "reference_assessment": str(_reference_assessment.resolve()) if _reference_assessment else None,
+            "reference_join": str(_reference_join.resolve()) if _reference_join else None}
     completed = subprocess.run([sys.executable, "-m", "dic.worker"], input=json.dumps(args),
                                text=True, capture_output=True, cwd=root)
     if completed.returncode:
@@ -484,9 +486,11 @@ def run(trips_path: Path, lookup_path: Path, root: Path, fault_id: str | None = 
 def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: str | None = None,
                    reference_lookup: Path | None = None, test_failpoint: str | None = None,
                    contract_version: str = "v1", *, development_override: dict | None = None,
-                   reference_aggregate: Path | None = None, reference_assessment: Path | None = None
+                   reference_aggregate: Path | None = None, reference_assessment: Path | None = None,
+                   reference_join: Path | None = None,
                    ) -> dict[str, Any]:
-    replacements = [value for value in (reference_aggregate, reference_assessment) if value is not None]
+    replacements = [value for value in (reference_aggregate, reference_assessment, reference_join)
+                    if value is not None]
     if replacements and (
         contract_version != "v2" or development_override is not None
         or len(replacements) != 1 or not replacements[0].is_file()
@@ -502,9 +506,10 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
         selected = development_override["selected"]
         if (
             not isinstance(selected, list) or not selected
-            or (override_stage == "cleaning" and not all(type(i) is int and i >= 0 for i in selected))
+            or (override_stage in {"cleaning", "join"}
+                and not all(type(i) is int and i >= 0 for i in selected))
             or (override_stage == "aggregation" and not all(isinstance(i, str) for i in selected))
-            or override_stage not in {"cleaning", "aggregation"}
+            or override_stage not in {"cleaning", "join", "aggregation"}
         ):
             raise ValueError("Invalid v2 development selection")
     started = time.perf_counter()
@@ -681,10 +686,40 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
         if lookup_key not in lookup_columns:
             raise ValueError(f"Configured lookup key {lookup_key} is absent from lookup file")
     con.execute(f"CREATE TABLE lookup AS SELECT try_cast({_quote_identifier(lookup_key)} AS INTEGER) AS lookup_zone, * FROM read_csv_auto('{lookup_sql}', all_varchar=true)")
-    # Materialize diagnostic join: left rows must equal clean input despite duplicate fanout/unmatched keys.
-    con.execute("""CREATE TABLE diagnostic AS SELECT c.source_sha256, c.source_row_ordinal, c.pickup_zone, c.pickup_date,
-      c.fare_decimal, l.lookup_zone AS matched_key, l.Zone AS zone_name
-      FROM clean c LEFT JOIN lookup l ON c.join_key=l.lookup_zone""")
+    # Keep the diagnostic join available even when publication is blocked.
+    join_expression = "c.join_key"
+    join_selection = ""
+    join_params = []
+    if override_stage == "join":
+        join_selection = """LEFT JOIN (
+          SELECT DISTINCT unnest(?::BIGINT[]) AS source_row_ordinal
+        ) selected USING (source_row_ordinal)"""
+        join_expression = """CASE WHEN selected.source_row_ordinal IS NOT NULL
+          THEN CAST(c.DOLocationID AS INTEGER) ELSE c.join_key END"""
+        join_params = [selected]
+    if reference_join is None:
+        con.execute(f"""CREATE TABLE diagnostic AS SELECT c.source_sha256, c.source_row_ordinal,
+          c.pickup_zone, c.pickup_date, c.fare_decimal, l.lookup_zone AS matched_key, l.Zone AS zone_name
+          FROM clean c {join_selection}
+          LEFT JOIN lookup l ON ({join_expression})=l.lookup_zone""", join_params)
+    else:
+        con.execute("""CREATE TEMP TABLE reference_join_rows AS
+          SELECT source_row_ordinal::BIGINT AS source_row_ordinal, matched_key::INTEGER AS matched_key,
+            zone_name::VARCHAR AS zone_name FROM read_parquet(?)""", [str(reference_join.resolve())])
+        mismatch = con.execute("""WITH expected AS (
+          SELECT c.source_row_ordinal, l.lookup_zone AS matched_key, l.Zone AS zone_name
+          FROM clean c LEFT JOIN lookup l ON c.join_key=l.lookup_zone
+        ), missing AS (
+          SELECT * FROM expected EXCEPT ALL SELECT * FROM reference_join_rows
+        ), unexpected AS (
+          SELECT * FROM reference_join_rows EXCEPT ALL SELECT * FROM expected
+        )
+        SELECT 1 FROM (SELECT * FROM missing UNION ALL SELECT * FROM unexpected) LIMIT 1""").fetchone()
+        if mismatch:
+            raise ValueError("Reference join differs from the declared lookup matches")
+        con.execute("""CREATE TABLE diagnostic AS SELECT c.source_sha256, c.source_row_ordinal,
+          c.pickup_zone, c.pickup_date, c.fare_decimal, r.matched_key, r.zone_name
+          FROM clean c JOIN reference_join_rows r USING (source_row_ordinal)""")
     diagnostic_n = con.execute("SELECT count(*) FROM diagnostic").fetchone()[0]
     matched = con.execute("SELECT count(*) FROM diagnostic WHERE matched_key IS NOT NULL").fetchone()[0]
     unmatched = con.execute("SELECT count(*) FROM diagnostic WHERE matched_key IS NULL").fetchone()[0]

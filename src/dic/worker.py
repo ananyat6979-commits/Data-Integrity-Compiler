@@ -32,7 +32,9 @@ def main() -> None:
                                 reference_aggregate=Path(args["reference_aggregate"])
                                 if args.get("reference_aggregate") else None,
                                 reference_assessment=Path(args["reference_assessment"])
-                                if args.get("reference_assessment") else None)
+                                if args.get("reference_assessment") else None,
+                                reference_join=Path(args["reference_join"])
+                                if args.get("reference_join") else None)
     except Exception as exc:
         current = root / "data" / "published" / "CURRENT"
         selected = None

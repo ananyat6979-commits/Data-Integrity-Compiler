@@ -15,6 +15,8 @@ For aggregation replacement, Polars recomputes the grouped table from the observ
 
 For cleaning replacement, Polars reassesses every row of the unchanged source. The worker requires exactly one assessment per source ordinal and accepts only declared rule identifiers. It uses that assessment to run the original join, aggregation, and publication checks. Replay compares every resulting stage with the trusted control.
 
+For join replacement, Polars rebuilds lookup matches using the observed cleaned rows and the original lookup. The worker verifies the multiset of ordinals, keys, and zone names before rerunning aggregation and publication checks. Replay checks that the cleaned rows remain unchanged and compares the resulting tables with the trusted control.
+
 ~~~text
 python -m experiments.m2a.compare_development_diagnosis --journal path/to/development.jsonl
 python -m experiments.m2a.compare_development_diagnosis --journal path/to/development.jsonl --retained-attempts path/to/attempts --trusted-raw data/raw
@@ -22,4 +24,4 @@ python -m experiments.m2a.compare_development_diagnosis --journal path/to/develo
 
 The [four-case Kaggle development pilot](https://www.kaggle.com/code/ananyatiwari0212/dic-m2a-compact-pilot-35a6293) triggered diagnosis in all four cases. Observed and reference-assisted divergence both ranked ingestion for duplicate records, cleaning for the fare threshold, aggregation for sum to mean, and join for the duplicate lookup. The compact journal has fingerprints and reports. Its execution files are unavailable, so the replay arm abstained for those archived cases.
 
-The current worker integration supports the four development interventions. A join transformation replacement still needs a validated stage checkpoint and downstream replay path for the wrong-key mechanism. The full matrix needs reviewed definitions, the experimental freeze, and verified results.
+The current worker integration supports the four development interventions. A hand-built wrong-key fixture also exercises join replacement and downstream replay. The full matrix needs reviewed definitions, the experimental freeze, and verified results.

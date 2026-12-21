@@ -9,7 +9,7 @@ import polars as pl
 
 from dic.pipeline import load_contract, run, sha256
 from experiments.m2a.diagnosis_methods import ReplayMeasurement
-from experiments.m2a.oracles import reference_assess, reference_daily_zone_metrics
+from experiments.m2a.oracles import reference_assess, reference_daily_zone_metrics, reference_join
 from experiments.m2a.run_development_case import _prepare_execution
 from experiments.m2a.verify_v2_run import STAGE_COLUMNS, _compare, verify_v2_run
 
@@ -126,6 +126,39 @@ def replay_aggregation(repository: Path, workspace: Path, *, source: Path, looku
             for artifact in ("trips_sha256", "lookup_sha256")
         ),
         "upstream_checkpoint_changes": sum(stage_residuals(observed_run, trial_dir, upstream).values()),
+        **stage_residuals(reference_run, trial_dir),
+    }
+    return ReplayMeasurement(residual=residual, peak_memory=trial["peak_memory"])
+
+
+def replay_join(repository: Path, workspace: Path, *, source: Path, lookup: Path,
+                reference_root: Path, reference_run: Path, observed_run: Path) -> ReplayMeasurement:
+    """Replace lookup matches on observed clean rows and run the production downstream stages."""
+    observed = _verify_transformation_inputs(source, lookup, reference_root, reference_run, observed_run)
+    contract, _, contract_hash = load_contract(repository, version="v2")
+    if contract_hash != observed["contract_hash"]:
+        raise ValueError("Join replay requires the observed contract")
+    clean = pl.read_parquet(observed_run / "clean_trips.parquet")
+    lookup_key = contract["join"]["lookup_key"]
+    lookup_rows = pl.read_csv(lookup, infer_schema=False).select(
+        pl.col(lookup_key).str.strip_chars().cast(pl.Int64, strict=False).alias("lookup_zone"),
+        pl.col(lookup_key).str.strip_chars().cast(pl.Int64, strict=False).alias("matched_key"),
+        pl.col("Zone").alias("zone_name"),
+    )
+    matches = reference_join(clean.with_columns(pl.col("pickup_zone").cast(pl.Int64)), lookup_rows,
+                             "pickup_zone", "lookup_zone", "many_to_many")
+    execution = _prepare_execution(repository, workspace)
+    checkpoint = execution / "reference_join.parquet"
+    matches.select("source_row_ordinal", "matched_key", "zone_name").write_parquet(checkpoint)
+    trial = run(source, lookup, execution, contract_version="v2", _reference_join=checkpoint)
+    trial_dir = execution / "data/runs" / trial["run_id"]
+    residual = {
+        "would_publish": int(trial["publication"]["decision"] != "published"),
+        "input_digest_mismatch": sum(
+            trial["source_artifacts"][artifact] != observed["source_artifacts"][artifact]
+            for artifact in ("trips_sha256", "lookup_sha256")
+        ),
+        "upstream_checkpoint_changes": stage_residuals(observed_run, trial_dir, ("clean_trips",))["clean_trips"],
         **stage_residuals(reference_run, trial_dir),
     }
     return ReplayMeasurement(residual=residual, peak_memory=trial["peak_memory"])

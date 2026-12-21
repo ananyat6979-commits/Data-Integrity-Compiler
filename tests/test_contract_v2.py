@@ -17,7 +17,7 @@ from dic.pipeline import build_v2_source_provenance, load_contract, run
 from experiments.m2a.compare_development_diagnosis import compare_development_diagnosis
 from experiments.m2a.run_development_case import _identity, run_ingestion_case, run_lookup_case, run_stage_case
 from experiments.m2a.development_ledger import execute_or_resume
-from experiments.m2a.replay_development import replay_aggregation, replay_cleaning, replay_input
+from experiments.m2a.replay_development import replay_aggregation, replay_cleaning, replay_input, replay_join
 from experiments.m2a.run_exact_controls import control_months, run_controls
 from experiments.m2a.verify_exact_controls import verify_control_journal
 from experiments.m2a.verify_v2_run import verify_v2_run
@@ -354,6 +354,20 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
         workspace = tmp_path / "lookup-case"
         original_pointer = tmp_path / "data/published/CURRENT"
         original = original_pointer.read_bytes()
+        wrong_key = run(trips, lookup, tmp_path, contract_version="v2",
+                        _development_override={"stage": "join", "selected": [0]})
+        check = next(item for item in wrong_key["checks"] if item["id"] == "declared_join_key_matches")
+        assert not check["passed"]
+        assert wrong_key["row_counts"]["diagnostic_left_join"] == report["row_counts"]["diagnostic_left_join"]
+        assert wrong_key["publication"]["decision"] == "blocked"
+        assert original_pointer.read_bytes() == original
+        joined = replay_join(
+            tmp_path, tmp_path / "replaced-join", source=trips, lookup=lookup,
+            reference_root=tmp_path, reference_run=run_dir,
+            observed_run=tmp_path / "data/runs" / wrong_key["run_id"],
+        )
+        assert all(count == 0 for count in joined.residual.values())
+        assert original_pointer.read_bytes() == original
         result = run_lookup_case(tmp_path, workspace, trips, lookup, "medium", 11)
         assert result["publication_decision"] == "blocked"
         assert result["current_run_id"] == result["clean_run_id"]
