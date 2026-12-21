@@ -149,16 +149,16 @@ def _retained_replay(record: dict, clean: dict, observed: dict | None, diagnoses
 
 
 def compare_development_diagnosis(journal: Path, *, retained: Path | None = None,
-                                  trusted_raw: Path | None = None) -> dict:
+                                  trusted_raw: Path | None = None, scratch_dir: Path | None = None) -> dict:
     if (retained is None) != (trusted_raw is None):
         raise ValueError("Provide both retained attempts and trusted raw data for input replay")
     records = read_records(journal)
     if not records:
         raise ValueError("The development journal has no cases")
     rows = []
-    with tempfile.TemporaryDirectory(prefix="dic-diagnosis-comparison-") as folder:
-        scratch = Path(folder)
-        for record in records:
+    for record in records:
+        with tempfile.TemporaryDirectory(prefix="dic-diagnosis-comparison-", dir=scratch_dir) as folder:
+            scratch = Path(folder)
             identity = record["identity"]
             if record["version"] != 2 or identity.get("split") != "development":
                 raise ValueError("Diagnosis accepts only compact development records")
@@ -195,9 +195,10 @@ def main() -> None:
     parser.add_argument("--journal", type=Path, required=True)
     parser.add_argument("--retained-attempts", type=Path, help="Root of the original execution attempts")
     parser.add_argument("--trusted-raw", type=Path, help="Directory with the independently trusted inputs")
+    parser.add_argument("--scratch-dir", type=Path, help="Existing directory for temporary replay files")
     args = parser.parse_args()
     result = compare_development_diagnosis(args.journal, retained=args.retained_attempts,
-                                           trusted_raw=args.trusted_raw)
+                                           trusted_raw=args.trusted_raw, scratch_dir=args.scratch_dir)
     print(json.dumps(result, indent=2))
 
 

@@ -427,7 +427,12 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
         }
         intake_current = intake / "data/published/CURRENT"
         before_replay = intake_current.read_bytes()
-        comparison = compare_development_diagnosis(journal, retained=attempts, trusted_raw=tmp_path)
+        replay_scratch = tmp_path / "replay-scratch"
+        replay_scratch.mkdir()
+        comparison = compare_development_diagnosis(
+            journal, retained=attempts, trusted_raw=tmp_path, scratch_dir=replay_scratch,
+        )
+        assert not list(replay_scratch.iterdir())
         assert comparison["alerted_cases"] == 1
         observed_diagnoses = comparison["development_diagnosis"][0]["diagnoses"]
         assert observed_diagnoses["observed_divergence"]["top_stage"] == "ingestion"
