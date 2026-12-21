@@ -26,6 +26,12 @@ Use `--scratch-dir` to choose an existing directory for temporary replay files. 
 
 The [development matrix notebook](../experiments/kaggle_upload/kaggle_m2a_development_matrix.ipynb) runs all 36 January 2024 development cases in batches of nine. It saves each batch's compact journal, detection and diagnosis outputs, and checksum manifest. The notebook retains execution files through diagnosis, then releases the batch's scratch storage. Set `batch_offsets` to run a subset of batches.
 
+After downloading all four batches, verify the journals, compared methods, and replay records against the pinned inputs and recorded case evidence. Re-executing a replay requires retained stage files.
+
+~~~text
+python -m experiments.m2a.verify_development_matrix --evidence path/to/m2a-development-matrix --commit <source-commit>
+~~~
+
 The [four-case Kaggle development pilot](https://www.kaggle.com/code/ananyatiwari0212/dic-m2a-compact-pilot-35a6293) triggered diagnosis in all four cases. Observed and reference-assisted divergence both ranked ingestion for duplicate records, cleaning for the fare threshold, aggregation for sum to mean, and join for the duplicate lookup. The compact journal has fingerprints and reports. Its execution files are unavailable, so the replay arm abstained for those archived cases.
 
 The current worker integration supports the four development interventions. A hand-built wrong-key fixture also exercises join replacement and downstream replay. The full matrix needs reviewed definitions, the experimental freeze, and verified results.
