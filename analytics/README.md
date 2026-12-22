@@ -12,6 +12,21 @@ flowchart LR
     metrics["published daily_zone_metrics"] -. compared with .-> daily_zone_revenue
 ```
 
+## January 2024
+
+| Borough | Trips | Fares | Average fare | Share of fares |
+|---|---:|---:|---:|---:|
+| Manhattan | 2,573,728 | $38,401,571.47 | $14.92 | 72.34% |
+| Queens | 257,903 | $13,612,883.87 | $52.78 | 25.64% |
+| Brooklyn | 22,291 | $641,376.60 | $28.77 | 1.21% |
+| Bronx | 5,758 | $190,594.30 | $33.10 | 0.36% |
+| Unknown | 9,641 | $183,001.60 | $18.98 | 0.34% |
+| N/A (outside the city) | 753 | $51,681.91 | $68.63 | 0.10% |
+| EWR (Newark Airport) | 50 | $4,134.35 | $82.69 | 0.01% |
+| Staten Island | 47 | $2,122.41 | $45.16 | 0.00% |
+
+These are the trips the pipeline accepted from `yellow_tripdata_2024-01.parquet`, by the borough where they started. All 6,859 rows of the daily table match the pipeline's own totals. Another 17 trips in the file are dated outside January, some as far back as 2002, and are not in this table.
+
 ## Run it
 
 First publish a month with `dic run`, as the [main README](../README.md#run-it) shows. Then, from the root of the repository:
