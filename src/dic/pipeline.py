@@ -506,10 +506,10 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
         selected = development_override["selected"]
         if (
             not isinstance(selected, list) or not selected
-            or (override_stage in {"cleaning", "join"}
+            or (override_stage in {"cleaning", "join", "aggregation_grouping"}
                 and not all(type(i) is int and i >= 0 for i in selected))
             or (override_stage == "aggregation" and not all(isinstance(i, str) for i in selected))
-            or override_stage not in {"cleaning", "join", "aggregation"}
+            or override_stage not in {"cleaning", "join", "aggregation", "aggregation_grouping"}
         ):
             raise ValueError("Invalid v2 development selection")
     started = time.perf_counter()
@@ -756,7 +756,8 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
       AND NOT ?""", [contract_failed])
     # If blocked, keep a candidate for evidence only; no promotion occurs below.
     revenue = "sum(fare_decimal)::DECIMAL(18,2)"
-    revenue_params = []
+    aggregation_source = "diagnostic"
+    aggregation_params = []
     if override_stage == "aggregation":
         cents = "(abs(sum(fare_decimal)) * 100)::HUGEINT"
         count = "count(fare_decimal)"
@@ -768,12 +769,25 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
             "CASE WHEN contains(?::VARCHAR[], concat(pickup_date, '|', pickup_zone)) "
             f"THEN {mean_at_cents} ELSE {revenue} END"
         )
-        revenue_params = [selected]
+        aggregation_params = [selected]
+    elif override_stage == "aggregation_grouping":
+        aggregation_source = """(
+          SELECT d.* REPLACE (
+            CASE WHEN selected.source_row_ordinal IS NOT NULL
+              THEN CAST(c.tpep_dropoff_datetime AS DATE) ELSE d.pickup_date END AS pickup_date
+          )
+          FROM diagnostic d
+          JOIN clean c USING (source_row_ordinal)
+          LEFT JOIN (SELECT DISTINCT unnest(?::BIGINT[]) AS source_row_ordinal) selected
+            USING (source_row_ordinal)
+        ) candidate"""
+        aggregation_params = [selected]
     if reference_aggregate is None:
         con.execute(f"""CREATE TABLE daily_zone_metrics AS SELECT pickup_date, pickup_zone,
           count(*)::BIGINT AS trip_count, {revenue} AS revenue,
           {fare_average} AS average_fare
-          FROM diagnostic WHERE matched_key IS NOT NULL GROUP BY 1,2 ORDER BY 1,2""", revenue_params)
+          FROM {aggregation_source} WHERE matched_key IS NOT NULL GROUP BY 1,2 ORDER BY 1,2""",
+                    aggregation_params)
     else:
         con.execute("""CREATE TABLE daily_zone_metrics AS
           SELECT pickup_date::DATE AS pickup_date, pickup_zone::INTEGER AS pickup_zone,

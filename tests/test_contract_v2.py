@@ -368,6 +368,25 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
         )
         assert all(count == 0 for count in joined.residual.values())
         assert original_pointer.read_bytes() == original
+
+        wrong_date = run(trips, lookup, tmp_path, contract_version="v2",
+                         _development_override={"stage": "aggregation_grouping", "selected": [2]})
+        check = next(item for item in wrong_date["checks"] if item["id"] == "aggregate_reconciliation")
+        assert not check["passed"] and check["mismatched_groups"] == 2
+        assert wrong_date["publication"]["decision"] == "blocked"
+        wrong_date_dir = tmp_path / "data/runs" / wrong_date["run_id"]
+        metrics = pl.read_parquet(wrong_date_dir / "daily_zone_metrics.parquet")
+        assert metrics.select("pickup_date", "pickup_zone", "trip_count", "revenue").rows() == [
+            (month_start.date(), 1, 2, Decimal("30.00")),
+            (upper.date(), 2, 1, Decimal("5.00")),
+        ]
+        regrouped = replay_aggregation(
+            tmp_path, tmp_path / "replaced-grouping", source=trips, lookup=lookup,
+            reference_root=tmp_path, reference_run=run_dir, observed_run=wrong_date_dir,
+        )
+        assert all(count == 0 for count in regrouped.residual.values())
+        assert original_pointer.read_bytes() == original
+
         result = run_lookup_case(tmp_path, workspace, trips, lookup, "medium", 11)
         assert result["publication_decision"] == "blocked"
         assert result["current_run_id"] == result["clean_run_id"]
