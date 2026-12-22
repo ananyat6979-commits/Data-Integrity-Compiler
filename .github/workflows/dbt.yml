@@ -16,8 +16,12 @@ permissions:
 
 jobs:
   build:
-    name: build and test the models
-    runs-on: ubuntu-latest
+    name: build and test the models / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,6 +38,7 @@ jobs:
           python -c "import dbt.cli.main"
           python -m pytest -s tests/test_dbt_models.py
       - name: Keep the documentation and lineage graph
+        if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@v4
         with:
           name: dbt-docs
