@@ -31,5 +31,14 @@ jobs:
           python -m pip install --no-deps -e .
       - name: Build wheel
         run: python -m pip wheel --no-deps --wheel-dir dist .
+      - name: Run the tests against the installed wheel, away from the source tree
+        shell: bash
+        run: |
+          python -m venv --system-site-packages wheel-env
+          PY=wheel-env/bin/python
+          [ -x "$PY" ] || PY=wheel-env/Scripts/python.exe
+          "$PY" -m pip install --no-deps --force-reinstall dist/*.whl
+          mkdir "$RUNNER_TEMP/away" && cp -r tests contracts "$RUNNER_TEMP/away/"
+          PY="$PWD/$PY" && cd "$RUNNER_TEMP/away" && "$PY" -m pytest -q tests/test_enforcement.py
       - name: Run tests
         run: python -m pytest -q

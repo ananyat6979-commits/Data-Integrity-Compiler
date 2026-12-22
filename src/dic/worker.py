@@ -22,8 +22,8 @@ def main() -> None:
     args = json.loads(sys.stdin.read())
     sys.addaudithook(_deny_ground_truth)
     root = Path(args["root"])
-    runs = root / "data" / "runs"
-    before = {path.resolve() for path in runs.iterdir() if path.is_dir()} if runs.exists() else set()
+    run_id = uuid.uuid4().hex
+    stage = root / "data" / "runs" / run_id
     try:
         result = run_in_process(Path(args["trips_path"]), Path(args["lookup_path"]), root,
                                 args.get("fault_id"), Path(args["reference_lookup"]) if args.get("reference_lookup") else None,
@@ -34,7 +34,8 @@ def main() -> None:
                                 reference_assessment=Path(args["reference_assessment"])
                                 if args.get("reference_assessment") else None,
                                 reference_join=Path(args["reference_join"])
-                                if args.get("reference_join") else None)
+                                if args.get("reference_join") else None,
+                                accept_schema_review=args.get("accept_schema_review", False), run_id=run_id)
     except Exception as exc:
         current = root / "data" / "published" / "CURRENT"
         selected = None
@@ -43,25 +44,21 @@ def main() -> None:
                 selected = json.loads(current.read_text(encoding="utf-8")).get("run_id")
             except (OSError, json.JSONDecodeError):
                 pass
-        failed_paths = []
-        if runs.is_dir():
-            for path in runs.iterdir():
-                if path.is_dir() and path.resolve() not in before and path.name != selected:
-                    failed_paths.append(path)
+        # Only this run's own folder: another run may be writing next to it.
+        staged = stage.is_dir() and run_id != selected
         failures = root / "data" / "failures"
         failures.mkdir(parents=True, exist_ok=True)
-        failure_id = failed_paths[0].name if failed_paths else uuid.uuid4().hex
-        record = {"failure_id": failure_id, "run_id": failure_id if failed_paths else None,
+        record = {"failure_id": run_id, "run_id": run_id if staged else None,
                   "status": "failed",
                   "failed_at_utc": datetime.now(timezone.utc).isoformat(),
                   "error_type": type(exc).__name__, "error": str(exc),
                   "current_run_id": selected,
-                  "staging_artifacts": [p.name for p in failed_paths[0].iterdir()] if failed_paths else []}
+                  "staging_artifacts": [p.name for p in stage.iterdir()] if staged else []}
         if isinstance(exc, SourceAuditMismatch):
             record["source_audit_observations"] = exc.observations
-        (failures / f"{failure_id}.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
-        for path in failed_paths:
-            shutil.rmtree(path, ignore_errors=True)
+        (failures / f"{run_id}.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+        if staged:
+            shutil.rmtree(stage, ignore_errors=True)
         raise
     print(json.dumps(result, default=str))
 

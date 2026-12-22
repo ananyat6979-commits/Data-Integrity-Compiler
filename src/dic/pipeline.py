@@ -24,7 +24,14 @@ import yaml
 from dic import __version__
 
 REPORT_SCHEMA = "dic-report-v2"
+DEFAULT_MAX_UNMATCHED_SHARE = 0.5  # used when the contract does not set join.max_unmatched_share
 ALLOWED_OPERATORS = {"not_null", "parseable_timestamp", ">=", ">"}
+
+
+def _bundled(name: str) -> Path:
+    """The contracts or schemas folder: inside an installed package, or at the root of a checkout."""
+    installed = Path(__file__).parent / name
+    return installed if installed.is_dir() else Path(__file__).parents[2] / name
 
 
 def sha256(path: Path) -> str:
@@ -70,7 +77,7 @@ def load_contract(root: Path, version: str = "v1") -> tuple[dict[str, Any], dict
         raise ValueError(f"Unsupported contract version: {version}")
     contracts_root = root / "contracts"
     if not contracts_root.is_dir():
-        contracts_root = Path(__file__).parents[2] / "contracts"
+        contracts_root = _bundled("contracts")
     contract_dir = contracts_root if version == "v1" else contracts_root / version
     yaml_path = contract_dir / "pipeline.yaml"
     if not yaml_path.is_file():
@@ -210,6 +217,9 @@ def load_contract(root: Path, version: str = "v1") -> tuple[dict[str, Any], dict
         raise ValueError("Join violation severities must be block or warn")
     if join["unmatched_policy"] not in {"exclude", "block"}:
         raise ValueError("join.unmatched_policy must be exclude or block")
+    share = join.get("max_unmatched_share", DEFAULT_MAX_UNMATCHED_SHARE)
+    if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 <= share <= 1:
+        raise ValueError("join.max_unmatched_share must be a number from 0 to 1")
     if not isinstance(join["key_non_null"], bool):
         raise ValueError("join.key_non_null must be a boolean")
     if version == "v2":
@@ -299,7 +309,7 @@ def _quote_identifier(identifier: str) -> str:
     return '"' + identifier.replace('"', '""') + '"'
 
 
-def _compile_rule(rule: dict[str, Any]) -> tuple[str, list[Any]]:
+def _compile_rule(rule: dict[str, Any], finite_only: bool) -> tuple[str, list[Any]]:
     column = _quote_identifier(rule["column"])
     operator = rule["operator"]
     if operator == "not_null":
@@ -307,7 +317,10 @@ def _compile_rule(rule: dict[str, Any]) -> tuple[str, list[Any]]:
     if operator == "parseable_timestamp":
         return f"try_cast({column} AS TIMESTAMP) IS NOT NULL", []
     sql_types = {"decimal_18_2": "DECIMAL(18,2)", "double": "DOUBLE", "integer": "BIGINT"}
-    return f"try_cast({column} AS {sql_types[rule['cast_type']]}) {operator} ?", [rule["value"]]
+    value = f"try_cast({column} AS {sql_types[rule['cast_type']]})"
+    # DuckDB sorts NaN above every number, so NaN would pass any lower bound.
+    finite = f" AND isfinite({value})" if finite_only and rule["cast_type"] == "double" else ""
+    return f"{value} {operator} ?{finite}", [rule["value"]]
 
 
 def _count_wrong_lookup_matches(con: duckdb.DuckDBPyConnection, declared_key: str) -> int:
@@ -324,7 +337,7 @@ def _count_wrong_lookup_matches(con: duckdb.DuckDBPyConnection, declared_key: st
 def classify_schema(schema: list[dict[str, str]], baseline: dict[str, Any] | None = None,
                     policy: dict[str, Any] | None = None) -> dict[str, Any]:
     if baseline is None:
-        baseline_path = Path(__file__).parents[2] / "contracts" / "tlc-yellow-v1.json"
+        baseline_path = _bundled("contracts") / "tlc-yellow-v1.json"
         baseline = json.loads(baseline_path.read_text(encoding="utf8"))
     current = {item["name"]: item["type"] for item in schema}
     expected = baseline["columns"]
@@ -400,7 +413,7 @@ def acquire(raw_dir: Path, month: str) -> dict[str, Any]:
     con = connect()
     cols = con.execute(f"DESCRIBE SELECT * FROM read_parquet('{trip.as_posix()}')").fetchall()
     schema = [{"name": c[0], "type": c[1]} for c in cols]
-    contract, schema_contract, contract_hash = load_contract(Path(__file__).parents[2])
+    contract, schema_contract, contract_hash = load_contract(_bundled("contracts").parent)
     schema_result = classify_schema(schema, schema_contract, contract["schema_policy"])
     con.close()
     manifest_path = raw_dir.parent / "source-manifest.json"
@@ -464,7 +477,7 @@ def run(trips_path: Path, lookup_path: Path, root: Path, fault_id: str | None = 
        reference_lookup: Path | None = None, _test_failpoint: str | None = None,
        contract_version: str = "v1", *, _development_override: dict | None = None,
        _reference_aggregate: Path | None = None, _reference_assessment: Path | None = None,
-       _reference_join: Path | None = None) -> dict[str, Any]:
+       _reference_join: Path | None = None, accept_schema_review: bool = False) -> dict[str, Any]:
     args = {"trips_path": str(trips_path.resolve()), "lookup_path": str(lookup_path.resolve()),
             "root": str(root.resolve()), "fault_id": fault_id,
             "reference_lookup": str(reference_lookup.resolve()) if reference_lookup else None,
@@ -472,7 +485,8 @@ def run(trips_path: Path, lookup_path: Path, root: Path, fault_id: str | None = 
             "development_override": _development_override,
             "reference_aggregate": str(_reference_aggregate.resolve()) if _reference_aggregate else None,
             "reference_assessment": str(_reference_assessment.resolve()) if _reference_assessment else None,
-            "reference_join": str(_reference_join.resolve()) if _reference_join else None}
+            "reference_join": str(_reference_join.resolve()) if _reference_join else None,
+            "accept_schema_review": accept_schema_review}
     completed = subprocess.run([sys.executable, "-m", "dic.worker"], input=json.dumps(args),
                                text=True, capture_output=True, cwd=root)
     if completed.returncode:
@@ -487,8 +501,10 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
                    reference_lookup: Path | None = None, test_failpoint: str | None = None,
                    contract_version: str = "v1", *, development_override: dict | None = None,
                    reference_aggregate: Path | None = None, reference_assessment: Path | None = None,
-                   reference_join: Path | None = None,
-                   ) -> dict[str, Any]:
+                   reference_join: Path | None = None, accept_schema_review: bool = False,
+                   run_id: str | None = None) -> dict[str, Any]:
+    if accept_schema_review and contract_version != "v1":
+        raise ValueError("Contract v2 checks the schema against its source audit, so there is no review to accept")
     replacements = [value for value in (reference_aggregate, reference_assessment, reference_join)
                     if value is not None]
     if replacements and (
@@ -523,7 +539,7 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
     started = time.perf_counter()
     contract, schema_contract, contract_hash = load_contract(root, version=contract_version)
     contract_id = contract["contract_id"]
-    run_id = uuid.uuid4().hex
+    run_id = run_id or uuid.uuid4().hex
     runs = root / "data" / "runs"
     stage = runs / run_id
     stage.mkdir(parents=True, exist_ok=False)
@@ -557,6 +573,13 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
         con.execute(f"CREATE VIEW raw AS SELECT {raw_projection}, '{input_hash}'::VARCHAR AS source_sha256, file_row_number AS source_row_ordinal FROM read_parquet('{trips_sql}', file_row_number=true)")
     else:
         con.execute(f"CREATE VIEW raw AS SELECT *, '{input_hash}'::VARCHAR AS source_sha256, file_row_number AS source_row_ordinal FROM read_parquet('{trips_sql}', file_row_number=true)")
+    # Contract v2 has already checked the file against its source audit, which is stricter.
+    schema_result: dict[str, Any] = {}
+    schema_failed = False
+    if contract_version == "v1":
+        schema_result = classify_schema(physical_schema, schema_contract, contract["schema_policy"])
+        schema_failed = (schema_result["schema_classification"] == "incompatible" or
+                         schema_result["schema_classification"] == "review" and not accept_schema_review)
     cols = {x[0] for x in con.execute("DESCRIBE raw").fetchall()}
     missing = set(schema_contract["required_columns"]) - cols
     if missing:
@@ -565,7 +588,8 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
     if join_key not in cols:
         raise ValueError(f"Configured join key {join_key} is absent from the input schema")
     cleaning_rules = list(contract["cleaning"]["rules"])
-    compiled_rules = [_compile_rule(rule) for rule in cleaning_rules]
+    # The v2 reference path compares NaN the way Polars does, so v2 keeps the plain comparison.
+    compiled_rules = [_compile_rule(rule, finite_only=contract_version == "v1") for rule in cleaning_rules]
     if contract_version == "v2":
         date_rule = contract["date_coverage"]
         date_rule_id = date_rule["rule_id"]
@@ -589,8 +613,8 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
         if override_stage == "cleaning" and rule["id"] == "nonnegative_fare":
             predicate = f"({predicate}) AND NOT contains(?::BIGINT[], source_row_ordinal)"
             rule_params = [*rule_params, selected]
-        failure = f"({predicate}) IS NOT TRUE" if contract_version == "v2" else f"NOT ({predicate})"
-        failed_case_parts.append(f"WHEN {failure} THEN ?")
+        # IS NOT TRUE, because NOT (NULL >= 0) is NULL and the row would pass.
+        failed_case_parts.append(f"WHEN ({predicate}) IS NOT TRUE THEN ?")
         case_params.extend(rule_params)
         case_params.append(rule["id"])
     first_failure_sql = "CASE " + " ".join(failed_case_parts) + " ELSE NULL END"
@@ -611,7 +635,7 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
           ) selected USING (source_row_ordinal)
         """, [offset_minutes, selected])
         cleaning_input = "shifted_pickups"
-    clean_select = f"SELECT *, CAST({zone_column} AS INTEGER) AS pickup_zone, CAST({join_column} AS INTEGER) AS join_key, CAST(date_trunc('day', try_cast({pickup_column} AS TIMESTAMP)) AS DATE) AS pickup_date, CAST({fare_column} AS DECIMAL(18,2)) AS fare_decimal FROM {cleaning_input}"
+    clean_select = f"SELECT *, try_cast({zone_column} AS INTEGER) AS pickup_zone, try_cast({join_column} AS INTEGER) AS join_key, CAST(date_trunc('day', try_cast({pickup_column} AS TIMESTAMP)) AS DATE) AS pickup_date, try_cast({fare_column} AS DECIMAL(18,2)) AS fare_decimal FROM {cleaning_input}"
     if reference_assessment is None:
         con.execute(f"CREATE TEMP TABLE assessed AS SELECT *, {first_failure_sql} AS first_failed_rule FROM ({clean_select}) clean_source", case_params)
     else:
@@ -767,7 +791,13 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
         bool(null_join_rows) and join_settings["key_non_null"],
         bool(wrong_join_key_rows),
     ]
-    contract_failed = any(blocking_failures)
+    unmatched_share = unmatched / diagnostic_n if diagnostic_n else 0.0
+    max_unmatched_share = join_settings.get("max_unmatched_share", DEFAULT_MAX_UNMATCHED_SHARE)
+    share_failed = unmatched_share > max_unmatched_share
+    join_failed = any(blocking_failures)
+    contract_failed = join_failed
+    if contract_version == "v1":
+        contract_failed = join_failed or schema_failed or share_failed or matched == 0
     fare_average = _V2_FARE_AVERAGE if contract_version == "v2" else _V1_FARE_AVERAGE
     deltas = _aggregate_deltas(con, duplicates, fare_average)
     validation_seconds = time.perf_counter() - validation_started
@@ -877,20 +907,23 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
                        "mismatched_rows":wrong_join_key_rows,"key":join_key},
                      {"id":"aggregate_reconciliation","severity":"block","passed":not aggregation_failed,
                        "mismatched_groups":aggregation_mismatch_groups}]
-                    if contract_version == "v2" else []),
+                    if contract_version == "v2" else
+                    [{"id":"schema_policy","severity":"block","passed":not schema_failed,"review_accepted":accept_schema_review,**schema_result},
+                     {"id":"unmatched_share","severity":"block","passed":not share_failed,"unmatched_share":round(unmatched_share,6),"maximum":max_unmatched_share},
+                     {"id":"output_not_empty","severity":"block","passed":matched > 0,"matched_rows":matched}]),
       "evidence":{"matched_rows":matched,"unmatched_rows":unmatched,"multiple_match_input_rows":multi,
                   "affected_key": next(iter(injected_like_duplicates), None),
                   "key_multiplicities":{"lookup": duplicates, "original_reference": reference_counts},
                   "affected_input_rows": sum(input_counts_by_key.get(k, 0) for k in injected_like_duplicates),
                   "preexisting_source_violations":{"null_key_rows":reference_nulls,"duplicate_keys":preexisting_duplicates},
                   "earliest_divergence":("clean_trips" if retention_failed else
-                    ("diagnostic_join" if contract_version == "v2" else "trip_enriched") if any(blocking_failures) else
+                    ("diagnostic_join" if contract_version == "v2" else "trip_enriched") if join_failed else
                     "daily_zone_metrics" if aggregation_failed else None),
                   "suspected_transformation":("contract_v2_cleaning_predicate" if retention_failed else
-                    "pickup_zone_lookup_join" if any(blocking_failures) else
+                    "pickup_zone_lookup_join" if join_failed else
                     "daily_zone_aggregation" if aggregation_failed else None),
                   "attribution":(("inferred from the first failed integrity check" if contract_version == "v2"
-                    else "inferred from join contract and cardinality evidence") if contract_failed else "none"),
+                    else "inferred from join contract and cardinality evidence") if join_failed or retention_failed or aggregation_failed else "none"),
                   "diagnostic_limitations":["single batch run; no temporal divergence tracking", "join fault localization is not a root-cause accuracy benchmark"]},
       "expected_observed":{"expected_clean_output_rows":clean_n,"observed_diagnostic_output_rows":diagnostic_n,
                             "expected_row_inflation_from_new_duplicate_keys":expected_extra_rows,
@@ -938,7 +971,7 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
 
 
 def validate_report(report: dict[str, Any]) -> None:
-    schema_path = Path(__file__).parents[2] / "schemas" / "report-v2.schema.json"
+    schema_path = _bundled("schemas") / "report-v2.schema.json"
     schema = json.loads(schema_path.read_text(encoding="utf8"))
     jsonschema.Draft202012Validator.check_schema(schema)
     jsonschema.validate(report, schema)

@@ -2,6 +2,14 @@
 
 A local, reproducible NYC TLC pipeline demonstrating two distinct kinds of evidence: a lookup uniqueness contract violation and measured downstream impact from an exact duplicated lookup row. This is a plumbing and attribution test, **not** a detection-recall, false-alarm-rate, or root-cause-accuracy benchmark.
 
+## Start here
+
+| If you want to… | Open |
+| --- | --- |
+| Inspect the measured impact of the duplicate lookup row | [M1 result](#m1-result-summary) · [Archived evidence](results/m1) |
+| Run the small fixture suite or reproduce the full experiment | [Setup and data](#setup-and-data) · [Run the experiment](#run-the-experiment) |
+| See how a blocked run preserves the previous output | [Safe publication and reports](#safe-publication-and-reports) · [Pipeline code](src/dic/pipeline.py) |
+
 ## M1 result summary
 
 The supplied Kaggle reports record the January 2024 clean fingerprint (`rows=2870188;logical_hash=26490451740393269596323632`). The injected duplicate lookup row produced 50 extra rows and a $4,134.35 revenue delta across 22 daily-zone groups. The fault run was blocked and the last-known-good publication remained selected. Four clean-control runs cover only three distinct month-periods, so they are regression controls, not a low false-alarm estimate. The M1.1 Kaggle Linux runs measured 3.23 to 3.83 GB peak process working set for clean runs and 2.74 GB for the fault run using `ru_maxrss`; these process high-water measurements do not represent total system or container memory and should not be compared directly with another platform. The evidence package includes both historical contract files, so the verifier can check the reports against the bundled contract. It checks internal consistency and recorded aggregates, but cannot reproduce row-level results without the Parquet files; see [M1 evidence package status](results/m1/README.md).
@@ -33,7 +41,7 @@ Acquire official TLC sources (the project does not download them implicitly):
 
 Place immutable inputs at `data/raw/yellow_tripdata_YYYY-MM.parquet` and `data/raw/taxi_zone_lookup.csv`. `dic acquire --month YYYY-MM` records retrieval date, exact monthly source URLs, SHA-256 checksums, and schema comparison in `data/source-manifest.json`. It preserves the retrieval date when the month and source checksums are unchanged. The manifest retains separate entries for each month. Raw files are ignored by Git.
 
-`contracts/pipeline.yaml` is loaded for every run and references `tlc-yellow-v1.json`. The combined contract hash covers both files after newline normalization, so the same contract has the same identity on Windows and Unix; it is recorded in reports and manifests. The JSON defines the January 2024 source schema and required columns. The known `cbd_congestion_fee` addition in 2025 is compatible. Missing required columns are incompatible; unrecognized additions, optional-column removals, and optional type changes require review and are recorded. TLC records can include negative fares, zero or invalid distances, out-of-range timestamps, null location IDs, and evolving fee columns. No source finding is silently repaired.
+`contracts/pipeline.yaml` is loaded for every run and references `tlc-yellow-v1.json`. The combined contract hash covers both files after newline normalization, so the same contract has the same identity on Windows and Unix; it is recorded in reports and manifests. The JSON defines the January 2024 source schema and required columns. The known `cbd_congestion_fee` addition in 2025 is compatible. Missing required columns are incompatible; unrecognized additions, optional-column removals, and optional type changes require review. A run whose schema is incompatible is blocked. One that needs review is blocked too, until you have looked at the change and pass `--accept-schema-review`. TLC records can include negative fares, zero or invalid distances, out-of-range timestamps, null location IDs, and evolving fee columns. No source finding is silently repaired.
 
 ## Pipeline and semantics
 
@@ -41,9 +49,9 @@ Place immutable inputs at `data/raw/yellow_tripdata_YYYY-MM.parquet` and `data/r
 raw_trips → clean_trips → trip_enriched → daily_zone_metrics
 ```
 
-For M1, code restricts the join key to `PULocationID`, because downstream daily metrics are grouped by pickup date and pickup zone. The M1 contract cannot change the join key to a different TLC zone field without changing the pipeline's meaning; other keys are rejected explicitly. Cleaning rules use structured `id`, `column`, `operator`, and optional `value` fields. Operators are restricted to `not_null`, `parseable_timestamp`, `>=`, and `>`. Column identifiers are checked against the referenced schema, and comparison values are bound as SQL parameters. Rejected rows are attributed to their first failing rule, with counts per rule that reconcile to the rejected total. Record identity is `(source SHA-256, DuckDB file_row_number)` assigned during ingestion of one immutable Parquet file. Never derive identity from unordered query output.
+For M1, code restricts the join key to `PULocationID`, because downstream daily metrics are grouped by pickup date and pickup zone. The M1 contract cannot change the join key to a different TLC zone field without changing the pipeline's meaning; other keys are rejected explicitly. Cleaning rules use structured `id`, `column`, `operator`, and optional `value` fields. Operators are restricted to `not_null`, `parseable_timestamp`, `>=`, and `>`. Column identifiers are checked against the referenced schema, and comparison values are bound as SQL parameters. A value that is missing, not a number, or not finite fails every comparison. Rejected rows are attributed to their first failing rule, with counts per rule that reconcile to the rejected total. Record identity is `(source SHA-256, DuckDB file_row_number)` assigned during ingestion of one immutable Parquet file. Never derive identity from unordered query output.
 
-The contract configures join cardinality (`many_to_one` or `many_to_many`), lookup uniqueness severity (`block` or `warn`), and unmatched-key handling (`exclude` or `block`). The diagnostic LEFT JOIN reports matched, unmatched, and multiple-match counts. Counts and row inflation are exact. Fare and revenue use DuckDB DECIMAL arithmetic; JSON encodes money as decimal strings, and stage tables are written as Parquet by DuckDB. Logical fingerprints combine an exact row count with an order-independent sum of DuckDB row hashes. They support repeatability checks with the pinned DuckDB version, not cryptographic proofs. CI also pins a canonical SHA-256 over ordered small-fixture business rows for Windows/Linux portability. If DuckDB's hash differs across operating systems, the canonical fixture hash is the cross-platform acceptance value; investigate and document the difference rather than silently changing the expected fingerprint. Source artifacts use SHA-256.
+The contract configures join cardinality (`many_to_one` or `many_to_many`), lookup uniqueness severity (`block` or `warn`), and unmatched-key handling (`exclude` or `block`). Even with `exclude`, a run is blocked when more than half of its joined rows have no zone (set `join.max_unmatched_share` to change this) or when nothing is left to publish. The diagnostic LEFT JOIN reports matched, unmatched, and multiple-match counts. Counts and row inflation are exact. Fare and revenue use DuckDB DECIMAL arithmetic; JSON encodes money as decimal strings, and stage tables are written as Parquet by DuckDB. Logical fingerprints combine an exact row count with an order-independent sum of DuckDB row hashes. They support repeatability checks with the pinned DuckDB version, not cryptographic proofs. CI also pins a canonical SHA-256 over ordered small-fixture business rows for Windows/Linux portability. If DuckDB's hash differs across operating systems, the canonical fixture hash is the cross-platform acceptance value; investigate and document the difference rather than silently changing the expected fingerprint. Source artifacts use SHA-256.
 
 ## Run the experiment
 
@@ -52,6 +60,10 @@ Local test command: `python -m pytest`.
 End-to-end experiment command: `dic experiment-m1 --month 2024-01 --key 1`.
 
 `experiment-m1` runs each pipeline attempt in its own subprocess, executes the clean run, injects one exact lookup-row copy for the selected key, runs the blocked fault case, evaluates it against separate ground truth, and independently reconciles saved Parquet outputs. The detector subprocess has an audit guard that fails if it opens a `ground_truth*` path. For `N_k` cleaned input trips matching the key, expected row inflation is `N_k × 1`. Duplicating the exact row doubles that zone's trip count and revenue; per-zone average fare stays unchanged because numerator and denominator both double.
+
+## Exit codes
+
+`dic run` exits with 0 when the data was published, 3 when the contract blocked it, 1 on an error and 2 on wrong usage, so a scheduler can stop.
 
 ## Safe publication and reports
 
