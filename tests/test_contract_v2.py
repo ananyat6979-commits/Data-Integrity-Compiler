@@ -404,6 +404,33 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
         assert all(count == 0 for count in corrected_pickup.residual.values())
         assert original_pointer.read_bytes() == original
 
+        reduced_input = tmp_path / "removed-source" / trips.name
+        reduced_input.parent.mkdir()
+        with duckdb.connect() as con:
+            con.sql("""SELECT * EXCLUDE (file_row_number)
+                FROM read_parquet(?, file_row_number=true)
+                WHERE file_row_number <> 1 ORDER BY file_row_number""",
+                    params=[str(trips)]).write_parquet(str(reduced_input))
+        original_rows = pl.read_parquet(trips)
+        assert pl.read_parquet(reduced_input).cast(original_rows.schema).equals(original_rows[[0, 2, 3, 4, 5]])
+        failures = tmp_path / "data/failures"
+        previous_failures = set(failures.glob("*.json"))
+        with pytest.raises(RuntimeError):
+            run(reduced_input, lookup, tmp_path, contract_version="v2")
+        (missing_rows_failure,) = set(failures.glob("*.json")) - previous_failures
+        failure = json.loads(missing_rows_failure.read_text(encoding="utf-8"))
+        assert failure["error_type"] == "SourceAuditMismatch"
+        assert failure["source_audit_observations"] == {
+            "expected_rows": 6, "observed_rows": 5, "schema_matches": True, "content_matches": False,
+        }
+        restored_input = replay_input(
+            tmp_path, tmp_path / "replaced-missing-input", stage="ingestion",
+            source=reduced_input, lookup=lookup, trusted_source=trips, trusted_lookup=lookup,
+            reference_root=tmp_path, reference_run=run_dir,
+        )
+        assert all(count == 0 for count in restored_input.residual.values())
+        assert original_pointer.read_bytes() == original
+
         result = run_lookup_case(tmp_path, workspace, trips, lookup, "medium", 11)
         assert result["publication_decision"] == "blocked"
         assert result["current_run_id"] == result["clean_run_id"]
