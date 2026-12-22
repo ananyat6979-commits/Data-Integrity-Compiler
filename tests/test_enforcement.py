@@ -1,4 +1,5 @@
 """Rows and runs the contract does not allow must never reach the published tables."""
+import io
 import json
 import subprocess
 import sys
@@ -6,6 +7,7 @@ import sys
 import duckdb
 import pytest
 
+from dic import worker
 from dic.pipeline import run
 
 
@@ -88,3 +90,19 @@ def test_the_command_exits_with_3_when_the_contract_blocks(sample):
     set_lookup_ids(raw / "taxi_zone_lookup.csv", 8, 9)
     blocked = dic_run()
     assert blocked.returncode == 3 and json.loads(blocked.stdout)["outcome"] == "blocked"
+
+
+def test_a_failed_run_leaves_other_runs_alone(tmp_path, monkeypatch):
+    """Another run may create its folder at any moment, so only the failing run's own folder may go."""
+    def fail(_trips, _lookup, root, _fault, _reference, _failpoint, _accept, run_id):
+        for name in (run_id, "other"):
+            (root / "data" / "runs" / name).mkdir(parents=True)
+        raise RuntimeError("stopped halfway")
+
+    request = {"trips_path": "t", "lookup_path": "l", "root": str(tmp_path)}
+    monkeypatch.setattr(worker, "run_in_process", fail)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
+    monkeypatch.setattr(sys, "addaudithook", lambda _hook: None)
+    with pytest.raises(RuntimeError, match="stopped halfway"):
+        worker.main()
+    assert [p.name for p in (tmp_path / "data/runs").iterdir()] == ["other"]

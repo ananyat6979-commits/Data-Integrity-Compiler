@@ -28,6 +28,12 @@ DEFAULT_MAX_UNMATCHED_SHARE = 0.5  # used when the contract does not set join.ma
 ALLOWED_OPERATORS = {"not_null", "parseable_timestamp", ">=", ">"}
 
 
+def _bundled(name: str) -> Path:
+    """The contracts or schemas folder: inside an installed package, or at the root of a checkout."""
+    installed = Path(__file__).parent / name
+    return installed if installed.is_dir() else Path(__file__).parents[2] / name
+
+
 def sha256(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as stream:
@@ -63,7 +69,7 @@ def connect() -> duckdb.DuckDBPyConnection:
 def load_contract(root: Path) -> tuple[dict[str, Any], dict[str, Any], str]:
     contract_dir = root / "contracts"
     if not contract_dir.is_dir():
-        contract_dir = Path(__file__).parents[2] / "contracts"
+        contract_dir = _bundled("contracts")
     yaml_path = contract_dir / "pipeline.yaml"
     if not yaml_path.is_file():
         raise ValueError(f"Missing required pipeline contract: {yaml_path}")
@@ -161,7 +167,7 @@ def _compile_rule(rule: dict[str, Any]) -> tuple[str, list[Any]]:
 def classify_schema(schema: list[dict[str, str]], baseline: dict[str, Any] | None = None,
                     policy: dict[str, Any] | None = None) -> dict[str, Any]:
     if baseline is None:
-        baseline_path = Path(__file__).parents[2] / "contracts" / "tlc-yellow-v1.json"
+        baseline_path = _bundled("contracts") / "tlc-yellow-v1.json"
         baseline = json.loads(baseline_path.read_text(encoding="utf8"))
     current = {item["name"]: item["type"] for item in schema}
     expected = baseline["columns"]
@@ -237,7 +243,7 @@ def acquire(raw_dir: Path, month: str) -> dict[str, Any]:
     con = connect()
     cols = con.execute(f"DESCRIBE SELECT * FROM read_parquet('{trip.as_posix()}')").fetchall()
     schema = [{"name": c[0], "type": c[1]} for c in cols]
-    contract, schema_contract, contract_hash = load_contract(Path(__file__).parents[2])
+    contract, schema_contract, contract_hash = load_contract(_bundled("contracts").parent)
     schema_result = classify_schema(schema, schema_contract, contract["schema_policy"])
     con.close()
     manifest_path = raw_dir.parent / "source-manifest.json"
@@ -305,11 +311,11 @@ def run(trips_path: Path, lookup_path: Path, root: Path, fault_id: str | None = 
 
 def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: str | None = None,
                    reference_lookup: Path | None = None, test_failpoint: str | None = None,
-                   accept_schema_review: bool = False) -> dict[str, Any]:
+                   accept_schema_review: bool = False, run_id: str | None = None) -> dict[str, Any]:
     started = time.perf_counter()
     contract, schema_contract, contract_hash = load_contract(root)
     contract_id = contract["contract_id"]
-    run_id = uuid.uuid4().hex
+    run_id = run_id or uuid.uuid4().hex
     runs = root / "data" / "runs"
     stage = runs / run_id
     stage.mkdir(parents=True, exist_ok=False)
@@ -500,7 +506,7 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
 
 
 def validate_report(report: dict[str, Any]) -> None:
-    schema_path = Path(__file__).parents[2] / "schemas" / "report-v2.schema.json"
+    schema_path = _bundled("schemas") / "report-v2.schema.json"
     schema = json.loads(schema_path.read_text(encoding="utf8"))
     jsonschema.Draft202012Validator.check_schema(schema)
     jsonschema.validate(report, schema)

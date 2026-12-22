@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "data-integrity-compiler"
-version = "0.1.0"
+version = "0.2.0"
 description = "Reproducible detection and impact analysis for silent pipeline corruption"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.10,<3.14"
@@ -16,8 +16,17 @@ dev = ["pytest==8.3.5"]
 [project.scripts]
 dic = "dic.cli:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+packages = ["dic", "dic.contracts", "dic.schemas"]
+
+[tool.setuptools.package-dir]
+"dic" = "src/dic"
+"dic.contracts" = "contracts"
+"dic.schemas" = "schemas"
+
+[tool.setuptools.package-data]
+"dic.contracts" = ["*.yaml", "*.json"]
+"dic.schemas" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
