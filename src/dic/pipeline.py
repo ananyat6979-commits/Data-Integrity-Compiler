@@ -148,7 +148,10 @@ def _compile_rule(rule: dict[str, Any]) -> tuple[str, list[Any]]:
     if operator == "parseable_timestamp":
         return f"try_cast({column} AS TIMESTAMP) IS NOT NULL", []
     sql_types = {"decimal_18_2": "DECIMAL(18,2)", "double": "DOUBLE", "integer": "BIGINT"}
-    return f"try_cast({column} AS {sql_types[rule['cast_type']]}) {operator} ?", [rule["value"]]
+    value = f"try_cast({column} AS {sql_types[rule['cast_type']]})"
+    # DuckDB sorts NaN above every number, so NaN would pass any lower bound.
+    finite = f" AND isfinite({value})" if rule["cast_type"] == "double" else ""
+    return f"{value} {operator} ?{finite}", [rule["value"]]
 
 
 def classify_schema(schema: list[dict[str, str]], baseline: dict[str, Any] | None = None,
@@ -319,7 +322,8 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
     failed_case_parts = []
     case_params: list[Any] = []
     for rule, (predicate, rule_params) in zip(contract["cleaning"]["rules"], zip(predicates, params)):
-        failed_case_parts.append(f"WHEN NOT ({predicate}) THEN ?")
+        # IS NOT TRUE, because NOT (NULL >= 0) is NULL and the row would pass.
+        failed_case_parts.append(f"WHEN ({predicate}) IS NOT TRUE THEN ?")
         case_params.extend(rule_params)
         case_params.append(rule["id"])
     first_failure_sql = "CASE " + " ".join(failed_case_parts) + " ELSE NULL END"
@@ -327,7 +331,7 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
     fare_column = _quote_identifier("fare_amount")
     zone_column = _quote_identifier("PULocationID")
     join_column = _quote_identifier(join_key)
-    clean_select = f"SELECT *, CAST({zone_column} AS INTEGER) AS pickup_zone, CAST({join_column} AS INTEGER) AS join_key, CAST(date_trunc('day', try_cast({pickup_column} AS TIMESTAMP)) AS DATE) AS pickup_date, CAST({fare_column} AS DECIMAL(18,2)) AS fare_decimal FROM raw"
+    clean_select = f"SELECT *, try_cast({zone_column} AS INTEGER) AS pickup_zone, try_cast({join_column} AS INTEGER) AS join_key, CAST(date_trunc('day', try_cast({pickup_column} AS TIMESTAMP)) AS DATE) AS pickup_date, try_cast({fare_column} AS DECIMAL(18,2)) AS fare_decimal FROM raw"
     con.execute(f"CREATE TEMP TABLE assessed AS SELECT *, {first_failure_sql} AS first_failed_rule FROM ({clean_select}) clean_source", case_params)
     con.execute("CREATE TEMP VIEW clean AS SELECT * FROM assessed WHERE first_failed_rule IS NULL")
     rejected_by_rule = {rule_id: count for rule_id, count in con.execute("SELECT first_failed_rule, count(*) FROM assessed WHERE first_failed_rule IS NOT NULL GROUP BY 1").fetchall()}
