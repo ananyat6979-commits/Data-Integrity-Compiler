@@ -61,8 +61,14 @@ def _check_replay(record: dict) -> None:
 
 def verify_matrix(repository: Path, evidence: Path, commit: str) -> dict:
     contract, _, contract_hash = load_contract(repository, version="v2")
-    catalog = (repository / "experiments/m2a/catalog/fault_catalog_v2.json").read_bytes()
-    catalog_hash = hashlib.sha256(catalog.replace(b"\r\n", b"\n")).hexdigest()
+    catalog_path = repository / "experiments/m2a/catalog/fault_catalog_v2.json"
+    catalog = catalog_path.read_bytes().replace(b"\r\n", b"\n")
+    # Git archives can apply the checkout's line ending conversion. Validate
+    # both serializations of the same catalog and require one across the run.
+    catalog_hashes = {
+        hashlib.sha256(content).hexdigest()
+        for content in (catalog, catalog.replace(b"\n", b"\r\n"))
+    }
     plan = development_plan(json.loads(catalog))
     if len(plan) != 36:
         raise ValueError("The development design must contain all 36 cases")
@@ -93,10 +99,13 @@ def verify_matrix(repository: Path, evidence: Path, commit: str) -> dict:
             if (
                 record["version"] != 2 or identity["split"] != "development"
                 or identity["source"] != {"name": "yellow_tripdata_2024-01.parquet", "sha256": source["sha256"]}
-                or identity["contract_sha256"] != contract_hash or identity["catalog_sha256"] != catalog_hash
+                or identity["contract_sha256"] != contract_hash or identity["catalog_sha256"] not in catalog_hashes
             ):
                 raise ValueError(f"Unexpected development case inputs for offset {offset}")
-            current = (manifest["source_revision"], identity["lookup_sha256"], identity["code"], identity["runtime"])
+            current = (
+                manifest["source_revision"], identity["catalog_sha256"], identity["lookup_sha256"],
+                identity["code"], identity["runtime"],
+            )
             if context is not None and context != current:
                 raise ValueError("Development batches used different source, lookup, code, or runtime")
             context = current

@@ -34,4 +34,6 @@ python -m experiments.m2a.verify_development_matrix --evidence path/to/m2a-devel
 
 The [four-case Kaggle development pilot](https://www.kaggle.com/code/ananyatiwari0212/dic-m2a-compact-pilot-35a6293) triggered diagnosis in all four cases. Observed and reference-assisted divergence both ranked ingestion for duplicate records, cleaning for the fare threshold, aggregation for sum to mean, and join for the duplicate lookup. The compact journal has fingerprints and reports. Its execution files are unavailable, so the replay arm abstained for those archived cases.
 
+The first [36-case development run](https://www.kaggle.com/code/ananyatiwari0212/dic-m2a-development-matrix-be7340d) exposed an interaction between Parquet serialization and the schema-only baseline. Appending duplicate rows through Polars changed both audited timestamp columns from `TIMESTAMP` to `TIMESTAMP_NS`, causing schema-only alerts in all nine duplicate-ingestion cases. The injector now preserves the audited columns and types, checks the appended rows with Polars, and requires the worker to record a schema match.
+
 The current worker integration supports the four development interventions. A hand-built wrong-key fixture also exercises join replacement and downstream replay. The full matrix needs reviewed definitions, the experimental freeze, and verified results.

@@ -161,16 +161,30 @@ def run_ingestion_case(
     previous_runs = {path.name for path in runs.iterdir()}
 
     original = pl.read_parquet(source)
-    inputs, truth = prepare_case("ingestion_duplicate_records", severity, seed, original)
+    truth = prepare_case("ingestion_duplicate_records", severity, seed, original)[1]
     observed_path = execution / "observed-source" / source.name
     observed_path.parent.mkdir()
-    inputs.source.write_parquet(observed_path)
+    selected = list(truth.selected_ordinals)
+    # Preserve the audited physical column types when appending rows. A
+    # different Parquet writer can change a timestamp type without changing its value.
+    with duckdb.connect() as con:
+        intact = con.from_parquet(str(source))
+        con.sql("""
+            SELECT * FROM read_parquet(?)
+            UNION ALL (
+                SELECT * EXCLUDE (file_row_number)
+                FROM read_parquet(?, file_row_number=true)
+                WHERE file_row_number IN (SELECT unnest(?::BIGINT[]))
+                ORDER BY file_row_number
+            )
+        """, params=[str(source), str(source), selected]).write_parquet(str(observed_path))
+        mutated = con.from_parquet(str(observed_path))
+        if mutated.columns != intact.columns or mutated.types != intact.types:
+            raise ValueError("Duplicate ingestion changed the audited physical schema")
 
     # Reopen the actual worker input and compare the ordered prefix and appended rows.
-    observed = pl.read_parquet(observed_path)
-    expected = original.with_row_index().filter(
-        pl.col("index").is_in(list(truth.selected_ordinals))
-    ).drop("index")
+    observed = pl.read_parquet(observed_path).cast(original.schema)
+    expected = original.with_row_index().filter(pl.col("index").is_in(selected)).drop("index")
     if (
         observed.height != original.height + int(truth.parameters["duplicate_rows"])
         or not observed.head(original.height).equals(original)
@@ -192,6 +206,13 @@ def run_ingestion_case(
             or record["staging_artifacts"]
         ):
             raise
+        if record["source_audit_observations"] != {
+            "expected_rows": original.height,
+            "observed_rows": observed.height,
+            "schema_matches": True,
+            "content_matches": False,
+        }:
+            raise ValueError("The source audit did not isolate the duplicate-row mutation")
     else:
         raise ValueError("The worker accepted a source that differs from the pinned audit")
 
