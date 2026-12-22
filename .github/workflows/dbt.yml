@@ -1,0 +1,46 @@
+name: dbt
+
+on:
+  push:
+    paths:
+      - "analytics/**"
+      - "contracts/**"
+      - "src/dic/**"
+      - "tests/conftest.py"
+      - "tests/test_dbt_models.py"
+      - "requirements*.txt"
+      - ".github/workflows/dbt.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build and test the models / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install -r requirements-lock.txt -r requirements-dbt-lock.txt
+          python -m pip install --no-deps -e .
+      - name: Publish the test trips, then build, test and document every model on them
+        run: |
+          python -c "import dbt.cli.main"
+          python -m pytest -s tests/test_dbt_models.py
+      - name: Keep the documentation and lineage graph
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbt-docs
+          path: analytics/target/static_index.html
+          if-no-files-found: error

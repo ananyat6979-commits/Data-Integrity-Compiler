@@ -14,6 +14,7 @@ data/raw/
 data/runs/
 data/published/
 data/failures/
+data/analytics.duckdb*
 data/clean-controls/
 data/clean_report.json
 data/fault_report.json
