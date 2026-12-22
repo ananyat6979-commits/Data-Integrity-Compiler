@@ -15,7 +15,7 @@ import polars as pl
 import dic.pipeline as pipeline
 from dic.pipeline import build_v2_source_provenance, load_contract, run
 from experiments.m2a.compare_development_diagnosis import compare_development_diagnosis
-from experiments.m2a.run_development_case import _identity, run_ingestion_case, run_lookup_case, run_stage_case
+from experiments.m2a.run_development_case import _identity, _prepare_execution, run_ingestion_case, run_lookup_case, run_stage_case
 from experiments.m2a.development_ledger import execute_or_resume
 from experiments.m2a.replay_development import replay_aggregation, replay_cleaning, replay_input, replay_join
 from experiments.m2a.run_exact_controls import control_months, run_controls
@@ -234,7 +234,7 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
     pickup_times = [lower + timedelta(days=1) - timedelta(minutes=1), month_start,
                     upper - timedelta(minutes=1), upper]
     if month == "2024-01":
-        pickup_times[0] = month_start + timedelta(minutes=1)
+        pickup_times[0] = month_start + timedelta(hours=23, minutes=59)
     fixture_rows = [
         {"tpep_pickup_datetime": pickup_times[0].strftime("%Y-%m-%d %H:%M:%S"),
          "tpep_dropoff_datetime": (pickup_times[0] + timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S"),
@@ -385,6 +385,23 @@ def test_v2_subprocess_run_rejects_far_out_rows_without_blocking(
             reference_root=tmp_path, reference_run=run_dir, observed_run=wrong_date_dir,
         )
         assert all(count == 0 for count in regrouped.residual.values())
+        assert original_pointer.read_bytes() == original
+
+        shifted_root = _prepare_execution(tmp_path, tmp_path / "shifted-pickup")
+        shifted = run(trips, lookup, shifted_root, contract_version="v2",
+                      _development_override={"stage": "cleaning_timestamp", "selected": [0],
+                                             "offset_minutes": 15})
+        assert shifted["row_counts"]["clean_trips"] == report["row_counts"]["clean_trips"]
+        shifted_dir = shifted_root / "data/runs" / shifted["run_id"]
+        shifted_rows = pl.read_parquet(shifted_dir / "clean_trips.parquet")
+        assert shifted_rows.filter(pl.col("source_row_ordinal") == 0)["pickup_date"].item() == (
+            month_start + timedelta(days=1)
+        ).date()
+        corrected_pickup = replay_cleaning(
+            tmp_path, tmp_path / "replaced-pickup", source=trips, lookup=lookup,
+            reference_root=tmp_path, reference_run=run_dir, observed_run=shifted_dir,
+        )
+        assert all(count == 0 for count in corrected_pickup.residual.values())
         assert original_pointer.read_bytes() == original
 
         result = run_lookup_case(tmp_path, workspace, trips, lookup, "medium", 11)

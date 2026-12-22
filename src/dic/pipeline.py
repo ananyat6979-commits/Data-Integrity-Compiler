@@ -499,17 +499,25 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
         raise ValueError("Stage replacement requires one reference table inside its v2 replay workspace")
     override_stage = None
     selected = []
+    offset_minutes = None
     if development_override is not None:
-        if contract_version != "v2" or set(development_override) != {"stage", "selected"}:
+        override_stage = development_override.get("stage")
+        fields = {"stage", "selected"}
+        if override_stage == "cleaning_timestamp":
+            fields.add("offset_minutes")
+            offset_minutes = development_override.get("offset_minutes")
+            if type(offset_minutes) is not int or offset_minutes not in {15, 60, 180}:
+                raise ValueError("Invalid v2 pickup timestamp offset")
+        if contract_version != "v2" or set(development_override) != fields:
             raise ValueError("Invalid v2 development override")
-        override_stage = development_override["stage"]
         selected = development_override["selected"]
         if (
             not isinstance(selected, list) or not selected
-            or (override_stage in {"cleaning", "join", "aggregation_grouping"}
+            or (override_stage in {"cleaning", "cleaning_timestamp", "join", "aggregation_grouping"}
                 and not all(type(i) is int and i >= 0 for i in selected))
             or (override_stage == "aggregation" and not all(isinstance(i, str) for i in selected))
-            or override_stage not in {"cleaning", "join", "aggregation", "aggregation_grouping"}
+            or override_stage not in {"cleaning", "cleaning_timestamp", "join",
+                                      "aggregation", "aggregation_grouping"}
         ):
             raise ValueError("Invalid v2 development selection")
     started = time.perf_counter()
@@ -590,7 +598,20 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
     fare_column = _quote_identifier("fare_amount")
     zone_column = _quote_identifier("PULocationID")
     join_column = _quote_identifier(join_key)
-    clean_select = f"SELECT *, CAST({zone_column} AS INTEGER) AS pickup_zone, CAST({join_column} AS INTEGER) AS join_key, CAST(date_trunc('day', try_cast({pickup_column} AS TIMESTAMP)) AS DATE) AS pickup_date, CAST({fare_column} AS DECIMAL(18,2)) AS fare_decimal FROM raw"
+    cleaning_input = "raw"
+    if override_stage == "cleaning_timestamp":
+        con.execute("""CREATE TEMP TABLE shifted_pickups AS
+          SELECT r.* REPLACE (
+            CASE WHEN selected.source_row_ordinal IS NOT NULL
+              THEN r.tpep_pickup_datetime + (? * INTERVAL '1 minute')
+              ELSE r.tpep_pickup_datetime END AS tpep_pickup_datetime
+          )
+          FROM raw r LEFT JOIN (
+            SELECT DISTINCT unnest(?::BIGINT[]) AS source_row_ordinal
+          ) selected USING (source_row_ordinal)
+        """, [offset_minutes, selected])
+        cleaning_input = "shifted_pickups"
+    clean_select = f"SELECT *, CAST({zone_column} AS INTEGER) AS pickup_zone, CAST({join_column} AS INTEGER) AS join_key, CAST(date_trunc('day', try_cast({pickup_column} AS TIMESTAMP)) AS DATE) AS pickup_date, CAST({fare_column} AS DECIMAL(18,2)) AS fare_decimal FROM {cleaning_input}"
     if reference_assessment is None:
         con.execute(f"CREATE TEMP TABLE assessed AS SELECT *, {first_failure_sql} AS first_failed_rule FROM ({clean_select}) clean_source", case_params)
     else:
