@@ -38,6 +38,8 @@ The contract says each zone must appear once, so the run was blocked. This is pa
 - **The join.** The number of rows out is compared with the number in, and the difference is traced to the duplicated keys.
 - **Publishing.** Tables are written to a new version first. One file, `CURRENT`, is then switched to it in a single rename, so a failed or interrupted run never leaves half a table visible.
 
+The published tables feed a small [dbt project](analytics) that builds revenue by day, zone and borough. It compares every daily total with the pipeline's own, and for January 2024 all 6,859 matched.
+
 ## Run it
 
 Python 3.10 to 3.13:
