@@ -44,6 +44,12 @@ def test_an_unrecognized_column_needs_a_decision_before_publication(sample):
     assert run(trips, lookup, root, accept_schema_review=True)["outcome"] == "passed"
 
 
+def test_contract_v2_has_no_schema_review_to_accept(sample):
+    trips, lookup, root = sample
+    with pytest.raises(RuntimeError, match="no review to accept"):
+        run(trips, lookup, root, contract_version="v2", accept_schema_review=True)
+
+
 def test_a_changed_required_type_is_blocked_even_when_review_is_accepted(sample):
     trips, lookup, root = sample
     rewrite_trips(trips, "SELECT * REPLACE ('ten' AS fare_amount) FROM {trips}")
@@ -94,7 +100,7 @@ def test_the_command_exits_with_3_when_the_contract_blocks(sample):
 
 def test_a_failed_run_leaves_other_runs_alone(tmp_path, monkeypatch):
     """Another run may create its folder at any moment, so only the failing run's own folder may go."""
-    def fail(_trips, _lookup, root, _fault, _reference, _failpoint, _accept, run_id):
+    def fail(_trips, _lookup, root, *_args, run_id, **_options):
         for name in (run_id, "other"):
             (root / "data" / "runs" / name).mkdir(parents=True)
         raise RuntimeError("stopped halfway")
