@@ -1,0 +1,24 @@
+version: 2
+
+sources:
+  - name: published
+    description: >
+      Tables from the last pipeline run that passed its contract. A blocked run never gets here,
+      because the pipeline leaves the previous version selected.
+    config:
+      external_location: "read_parquet('{{ env_var('DIC_PUBLISHED') }}/{name}.parquet')"
+    tables:
+      - name: trip_enriched
+        description: One row per accepted trip whose pickup zone was found in the zone table.
+      - name: daily_zone_metrics
+        description: The pipeline's own daily totals. Used only to check the marts against.
+
+  - name: tlc
+    description: Files from the New York City Taxi and Limousine Commission.
+    tables:
+      - name: taxi_zone_lookup
+        description: >
+          One row per taxi zone. dbt reads this file directly, so its keys are tested again here:
+          it can change after the pipeline has published.
+        config:
+          external_location: "read_csv('{{ env_var('DIC_LOOKUP') }}', header = true, all_varchar = true)"

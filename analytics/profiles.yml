@@ -1,0 +1,8 @@
+# run_dbt.py sets both variables. DuckDB is a local file, so there is no account or password.
+taxi_analytics:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      path: "{{ env_var('DIC_WAREHOUSE') }}"
+      threads: 4
