@@ -1,0 +1,97 @@
+version: 2
+
+models:
+  - name: daily_zone_revenue
+    description: >
+      Trips and fares for each pickup day and taxi zone. Keeps every published trip, so its totals
+      can be compared with the pipeline's.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: pickup_date
+        description: Day the trips started.
+        data_type: date
+        data_tests: [not_null]
+      - name: zone_id
+        description: Taxi zone where the trips started.
+        data_type: integer
+        data_tests: [not_null]
+      - name: zone_name
+        description: Name of the zone.
+        data_type: varchar
+      - name: borough
+        description: Borough of the zone.
+        data_type: varchar
+      - name: trip_count
+        description: Number of trips.
+        data_type: bigint
+      - name: fare_revenue_usd
+        description: Sum of metered fares.
+        data_type: decimal(18, 2)
+      - name: average_fare_usd
+        description: Mean metered fare. A duplicated zone would not change it, so do not rely on it alone.
+        data_type: decimal(18, 6)
+      - name: in_source_month
+        description: False for the few trips dated outside the month of the file they came in.
+        data_type: boolean
+
+  - name: monthly_borough_revenue
+    description: >
+      Each borough's trips, fares and share of fares for the month of the published file. Leaves out
+      trips dated in another month.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: month_start
+        description: First day of the month.
+        data_type: date
+        data_tests: [not_null]
+      - name: borough
+        description: Borough where the trips started.
+        data_type: varchar
+        data_tests: [not_null, unique]
+      - name: trip_count
+        description: Number of trips.
+        data_type: bigint
+      - name: fare_revenue_usd
+        description: Sum of metered fares.
+        data_type: decimal(18, 2)
+      - name: average_fare_usd
+        description: Fares divided by trips.
+        data_type: decimal(18, 2)
+      - name: revenue_share_percent
+        description: The borough's share of the month's fares.
+        data_type: decimal(5, 2)
+
+unit_tests:
+  - name: strays_stay_in_the_daily_table_and_are_flagged
+    model: daily_zone_revenue
+    given:
+      - input: ref('stg_trips')
+        rows:
+          - {trip_id: 0, pickup_date: 2024-01-05, zone_id: 1, fare_usd: 10.00}
+          - {trip_id: 1, pickup_date: 2024-01-05, zone_id: 1, fare_usd: 20.00}
+          - {trip_id: 2, pickup_date: 2023-12-31, zone_id: 1, fare_usd: 7.00}
+      - input: ref('stg_zones')
+        rows:
+          - {zone_id: 1, zone_name: Newark Airport, borough: EWR}
+    expect:
+      rows:
+        - {pickup_date: 2024-01-05, trip_count: 2, fare_revenue_usd: 30.00, average_fare_usd: 15.00, in_source_month: true}
+        - {pickup_date: 2023-12-31, trip_count: 1, fare_revenue_usd: 7.00, average_fare_usd: 7.00, in_source_month: false}
+
+  - name: borough_average_is_weighted_by_trips
+    model: monthly_borough_revenue
+    given:
+      - input: ref('daily_zone_revenue')
+        rows:
+          - {pickup_date: 2024-01-05, borough: Queens, trip_count: 3, fare_revenue_usd: 60.00, in_source_month: true}
+          - {pickup_date: 2024-01-06, borough: Queens, trip_count: 1, fare_revenue_usd: 60.00, in_source_month: true}
+          - {pickup_date: 2024-01-06, borough: Bronx, trip_count: 2, fare_revenue_usd: 40.00, in_source_month: true}
+          - {pickup_date: 2023-12-31, borough: Bronx, trip_count: 9, fare_revenue_usd: 900.00, in_source_month: false}
+    expect:
+      rows:
+        - {month_start: 2024-01-01, borough: Queens, trip_count: 4, fare_revenue_usd: 120.00, average_fare_usd: 30.00, revenue_share_percent: 75.00}
+        - {month_start: 2024-01-01, borough: Bronx, trip_count: 2, fare_revenue_usd: 40.00, average_fare_usd: 20.00, revenue_share_percent: 25.00}
