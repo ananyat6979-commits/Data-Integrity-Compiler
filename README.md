@@ -69,6 +69,10 @@ If your machine is too small, there is a [Kaggle notebook](docs/EXPERIMENT.md#ru
 
 `dic run` exits with 0 when the data was published, 3 when the contract blocked it, 1 on an error and 2 on wrong usage, so a scheduler can stop.
 
+## Check your own join
+
+The pipeline only reads taxi data. [joincheck](joincheck) is a small separate tool that runs the same kind of check on any two files and shows what a join would do to your rows and totals.
+
 ## Limits
 
 - I planted one fault, and it is exactly the kind the uniqueness check looks for. This does not show how many real faults the pipeline would catch.

@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "joincheck"
+version = "0.1.0"
+description = "Tells you what a join will do to your rows and totals before you run it"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Ananya Tiwari" }]
+requires-python = ">=3.10"
+dependencies = ["duckdb>=1.1"]
+keywords = ["join", "data-quality", "duckdb", "csv", "parquet", "analytics"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Topic :: Database",
+  "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pandas>=2", "pandas-stubs", "mypy>=1.11", "ruff>=0.6"]
+
+[project.urls]
+Source = "https://github.com/ananyat6979-commits/Data-Integrity-Compiler/tree/main/joincheck"
+Issues = "https://github.com/ananyat6979-commits/Data-Integrity-Compiler/issues"
+
+[project.scripts]
+joincheck = "joincheck.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+joincheck = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+strict = true
+
+[tool.ruff]
+line-length = 100
