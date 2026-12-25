@@ -65,6 +65,33 @@ models:
         description: The borough's share of the month's fares.
         data_type: decimal(5, 2)
 
+  - name: daily_trip_comparison
+    description: >
+      Was it a good day? Each day's trips against the day before and against the usual for that
+      weekday. Leaves out trips dated in another month.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: pickup_date
+        description: Day the trips started.
+        data_type: date
+        data_tests: [not_null, unique]
+      - name: weekday
+        description: Name of the weekday.
+        data_type: varchar
+      - name: trip_count
+        description: Number of trips in all zones.
+        data_type: bigint
+      - name: vs_day_before_percent
+        description: Difference from the day before. Empty on the first day.
+        data_type: double
+      - name: vs_usual_percent
+        description: >
+          Difference from the average of the other days in the month with the same weekday. Empty if
+          there is no other.
+        data_type: double
+
 unit_tests:
   - name: strays_stay_in_the_daily_table_and_are_flagged
     model: daily_zone_revenue
@@ -95,3 +122,35 @@ unit_tests:
       rows:
         - {month_start: 2024-01-01, borough: Queens, trip_count: 4, fare_revenue_usd: 120.00, average_fare_usd: 30.00, revenue_share_percent: 75.00}
         - {month_start: 2024-01-01, borough: Bronx, trip_count: 2, fare_revenue_usd: 40.00, average_fare_usd: 20.00, revenue_share_percent: 25.00}
+
+  - name: a_day_can_beat_the_day_before_and_still_be_slow
+    model: daily_trip_comparison
+    given:
+      - input: ref('daily_zone_revenue')
+        format: csv
+        rows: |
+          pickup_date,zone_id,trip_count,in_source_month
+          2023-12-27,1,999,false
+          2024-01-02,1,64,true
+          2024-01-03,1,50,true
+          2024-01-03,2,30,true
+          2024-01-04,1,90,true
+          2024-01-05,1,90,true
+          2024-01-06,1,90,true
+          2024-01-07,1,60,true
+          2024-01-08,1,60,true
+          2024-01-09,1,80,true
+          2024-01-10,1,100,true
+    expect:
+      format: csv
+      rows: |
+        pickup_date,weekday,trip_count,vs_day_before_percent,vs_usual_percent
+        2024-01-02,Tuesday,64,,-20.0
+        2024-01-03,Wednesday,80,25.0,-20.0
+        2024-01-04,Thursday,90,12.5,
+        2024-01-05,Friday,90,0.0,
+        2024-01-06,Saturday,90,0.0,
+        2024-01-07,Sunday,60,-33.3,
+        2024-01-08,Monday,60,0.0,
+        2024-01-09,Tuesday,80,33.3,25.0
+        2024-01-10,Wednesday,100,25.0,25.0

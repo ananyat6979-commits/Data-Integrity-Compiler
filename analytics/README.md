@@ -1,6 +1,6 @@
 # Taxi revenue models
 
-A small [dbt](https://docs.getdbt.com) project on DuckDB. It turns the tables this repository's pipeline publishes into two tables an analyst can query: revenue by day and zone, and revenue by borough for the month.
+A small [dbt](https://docs.getdbt.com) project on DuckDB. It turns the tables this repository's pipeline publishes into three tables an analyst can query: revenue by day and zone, revenue by borough for the month, and each day's trips against the usual for its weekday.
 
 ```mermaid
 flowchart LR
@@ -9,6 +9,7 @@ flowchart LR
     stg_trips --> daily_zone_revenue
     stg_zones --> daily_zone_revenue
     daily_zone_revenue --> monthly_borough_revenue
+    daily_zone_revenue --> daily_trip_comparison
     metrics["published daily_zone_metrics"] -. compared with .-> daily_zone_revenue
 ```
 
@@ -26,6 +27,8 @@ flowchart LR
 | Staten Island | 47 | $2,122.41 | $45.16 | 0.00% |
 
 These are the trips the pipeline accepted from `yellow_tripdata_2024-01.parquet`, by the borough where they started. All 6,859 rows of the daily table match the pipeline's own totals. Another 17 trips in the file are dated outside January, some as far back as 2002, and are not in this table.
+
+The [main README](../README.md#a-question-in-sql-was-it-a-good-day) shows what the third table says about January.
 
 ## Run it
 
@@ -45,12 +48,12 @@ The tables are written to `data/analytics.duckdb`, and the documentation to `ana
 
 The pipeline checks the data before it is published. dbt checks what happens afterwards.
 
-- **The zone table again.** dbt reads the TLC file directly, and it can change after the pipeline checked it. If a zone appears twice, `unique_stg_zones_zone_id` fails, and dbt skips both marts and leaves the old ones in place. [A test](../tests/test_dbt_models.py) adds such a row and confirms this.
+- **The zone table again.** dbt reads the TLC file directly, and it can change after the pipeline checked it. If a zone appears twice, `unique_stg_zones_zone_id` fails, and dbt skips all marts and leaves the old ones in place. [A test](../tests/test_dbt_models.py) adds such a row and confirms this.
 - **The totals.** `daily_revenue_matches_pipeline` compares trips, revenue and average fare with the pipeline's own table for every day and zone.
-- **The logic.** Unit tests cover trips dated outside the file's month, and the borough average, which is weighted by trips.
-- **The columns.** Both marts have an enforced contract on column names and types.
+- **The logic.** Unit tests cover trips dated outside the file's month, the borough average, which is weighted by trips, and the comparison of days. Another test fails if a day is missing, because `lag()` would then take the wrong day as the day before.
+- **The columns.** All marts have an enforced contract on column names and types.
 
-Trips dated outside the file's month stay in the daily table, flagged, so that its totals match the pipeline. They are left out of the monthly table and reported as a warning.
+Trips dated outside the file's month stay in the daily table, flagged, so that its totals match the pipeline. They are left out of the other two tables and reported as a warning.
 
 ## Limits
 
