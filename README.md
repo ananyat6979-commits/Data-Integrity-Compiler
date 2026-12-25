@@ -4,6 +4,42 @@ A pipeline for New York taxi data that checks each step against a written contra
 
 [The experiment](docs/EXPERIMENT.md) · [How it works](docs/DESIGN.md) · [Saved reports](results/m1) · [Pipeline code](src/dic/pipeline.py)
 
+## In simple words
+
+If a guest list has one name on it twice, that guest gets counted twice. Reports have the same problem when two lists are matched, and no error appears. Data Integrity Compiler checks the lists first. If something is wrong, it stops the update and keeps the last good report.
+
+<p>
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/figures/taxis-small.svg">
+  <img width="100%" src="docs/figures/taxis.svg" alt="A comic about New York taxis, in three pictures. An inspector finds Newark Airport twice in a list of taxi zones. Every ride from there is counted twice, which makes the total $4,134 too high, while a man with a report says the average looks normal. Then a check stops the wrong numbers at a barrier, and the last good report stays up.">
+</picture>
+</p>
+
+**One copied line added $4,134 that nobody paid, and the average fare didn't move.** To test the check, I copied the line for Newark Airport in a list used with 2.87 million New York taxi trips. All 50 rides from there were counted twice. The total and the number of rides doubled together, so the average stayed the same and nothing looked wrong. The check found the copied line and blocked the update.
+
+### How it works, step by step
+
+It's a data pipeline, a program that turns a raw file into tables a report can use. New York publishes a file of its taxi trips for every month, and this pipeline adds up the fares by day and by zone. January 2024 has 2,964,624 trips.
+
+1. It compares the columns in the file with the ones it expects. If one is missing, or there's a new one it doesn't know, the run stops until someone has looked. [Expected columns](contracts/tlc-yellow-v1.json)
+2. It takes out the rows that break a rule, and counts them. The rules are in a small text file that anyone can read, called a data contract. A fare can't be below zero, the distance has to be above zero, and the times and the zone have to be there. In January 2024 that took out 94,436 rows. [The contract](contracts/pipeline.yaml)
+3. It matches every trip with a list of 265 zones, because a trip only comes with a zone number. This step is called a join, and it's the one from the story. If a zone is on the list twice, SQL returns each of its trips twice and shows no error. [Code](src/dic/pipeline.py)
+4. It checks the result. Each zone may be on the list only once, and as many trips have to come out as went in. With the copied line, 2,870,188 went in and 2,870,238 came out. [Report of that run](results/m1/data/fault_report.json)
+5. It saves the new tables in a new folder. One small file tells the report which folder to read, and that file is replaced in a single step, after every check has passed. So the report shows all of the new numbers or all of the old ones, never a mix. If a check fails, the old ones stay, and a note says what went wrong. When I copied the line, it named that line, the 50 trips and the $4,134.35. [Safe publication](docs/DESIGN.md#safe-publication-and-reports)
+
+DuckDB does the heavy work. It runs SQL inside the Python program, straight on the trip files, so there's no database server to set up. A month takes 7 to 8 seconds on a free Kaggle machine. A small [dbt project](analytics) then adds up the fares by borough from the checked tables.
+
+Here are the same five steps with taxis.
+
+<p>
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/figures/taxis-path-small.svg">
+  <img width="100%" src="docs/figures/taxis-path.svg" alt="The five steps of Data Integrity Compiler, drawn as New York taxis. One: the file for January 2024 arrives with 2,964,624 rows, and everything stops if a column is missing or new. Two: an inspector turns away a taxi with a fare below zero. 94,436 rows broke a rule, and each is counted. Three: a list of 265 zones turns the number on a taxi into a name, such as JFK Airport. Four: 2,870,188 rides went in, and the same number has to come out. Five: one sign turns from the old report to the new one if every check passed, and stays on the old one if not.">
+</picture>
+</p>
+
+The rest of this page goes into detail. To start it yourself, go to [Run it](#run-it).
+
 ## One duplicated row
 
 The pipeline joins each trip to a lookup table with one row per taxi zone. I copied one row in that table, the one for Newark Airport, and ran January 2024 through it. That is 2.87 million trips, and 50 of them started at Newark.
