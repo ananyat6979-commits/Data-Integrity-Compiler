@@ -6,3 +6,18 @@ taxi_analytics:
       type: duckdb
       path: "{{ env_var('DIC_WAREHOUSE') }}"
       threads: 4
+    # history.py signs in with a token that GitHub gives to the workflow, so nothing secret is stored.
+    snowflake:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT', '') }}"
+      authenticator: workload_identity
+      workload_identity_provider: OIDC
+      token: "{{ env_var('SNOWFLAKE_TOKEN', '') }}"
+      role: TAXI_BUILDER
+      warehouse: TAXI
+      database: TAXI
+      schema: HISTORY
+      query_tag: "{{ env_var('DIC_STEP', 'dbt') }}"
+      # The token is good for five minutes. One thread signs in once, at the start.
+      threads: 1
+      reuse_connections: true

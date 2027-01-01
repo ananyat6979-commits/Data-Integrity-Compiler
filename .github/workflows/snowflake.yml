@@ -1,0 +1,60 @@
+name: snowflake
+
+# Started by hand. It needs a Snowflake account, set up once with analytics/snowflake/account.sql.
+on:
+  workflow_dispatch:
+    inputs:
+      first_month:
+        default: "2023-01"
+      last_month:
+        default: "2026-10"
+
+permissions:
+  contents: read
+  id-token: write # GitHub signs which workflow is running, and Snowflake accepts that as the sign-in.
+
+env:
+  SNOWFLAKE_ACCOUNT: ${{ vars.SNOWFLAKE_ACCOUNT }}
+  FIRST: ${{ inputs.first_month }}
+  LAST: ${{ inputs.last_month }}
+
+jobs:
+  build:
+    name: the same tables in DuckDB and Snowflake
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-snowflake-lock.txt
+      - name: Install pinned dependencies
+        run: python -m pip install -r requirements-snowflake-lock.txt
+      - name: Say who GitHub says this is, and sign in
+        run: python analytics/history.py identity
+      - name: Download the city's files
+        run: |
+          python analytics/history.py months "$FIRST" "$LAST" > months.txt
+          mkdir -p data/raw
+          xargs -P 6 -I{} curl -sSf --retry 5 -o "data/raw/yellow_tripdata_{}.parquet" \
+            "https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_{}.parquet" < months.txt
+      - name: Build the tables with DuckDB
+        run: python analytics/history.py build
+      - name: Load all months but the last
+        run: python analytics/history.py load "$FIRST" "$(tail -n 2 months.txt | head -n 1)"
+        env: {DIC_STEP: 1 load}
+      - name: Build the tables in Snowflake
+        run: python analytics/history.py build snowflake
+        env: {DIC_STEP: 2 build}
+      - name: Load the last month
+        run: python analytics/history.py load "$LAST" "$LAST"
+        env: {DIC_STEP: 3 load one more month}
+      - name: Add it to the tables
+        run: python analytics/history.py build snowflake
+        env: {DIC_STEP: 4 build one more month}
+      - name: Are all tables the same?
+        run: python analytics/history.py compare | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: What did it read, and how long did it take?
+        run: python analytics/history.py cost | tee -a "$GITHUB_STEP_SUMMARY"

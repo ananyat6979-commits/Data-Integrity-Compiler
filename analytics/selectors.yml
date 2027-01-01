@@ -1,0 +1,16 @@
+# run_dbt.py builds the month that the pipeline published last. history.py names its own tables.
+selectors:
+  - name: one_month
+    description: Everything except the tables for many months.
+    default: true
+    definition:
+      union:
+        - method: fqn
+          value: "*"
+        - exclude:
+            - method: path
+              value: models/history
+            - method: path
+              value: tests/history
+            - method: path
+              value: seeds
