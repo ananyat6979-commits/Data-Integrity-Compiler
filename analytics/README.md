@@ -89,7 +89,16 @@ The same models run in Snowflake, a data warehouse in the cloud. To try it with 
 2. Save the account name that the script shows at the end as the repository variable `SNOWFLAKE_ACCOUNT`.
 3. Start the [snowflake workflow](../.github/workflows/snowflake.yml). It builds all tables with DuckDB and in Snowflake, adds the last month separately, compares every row and lists how long each step took.
 
-Until now, this has only run against [fakesnow](https://github.com/tekumara/fakesnow), which imitates Snowflake on one computer. The run in a real account comes next. DuckDB needs 9 seconds for all 46 files, so these tables aren't too big for one computer. A shared warehouse starts to make sense when several people work with the same tables.
+On 1 January 2027 it ran in a real account, on a free trial. [That run](https://github.com/ananyat6979-commits/Data-Integrity-Compiler/actions/runs/53144097474) loaded 166,148,041 rows, and no row differs between DuckDB and Snowflake in any of the four tables. A percentage may differ by 0.1, because the two round differently.
+
+| Step | Time in Snowflake | Read |
+|---|---|---|
+| Load 45 months | 234.2 seconds | 2.74 GB |
+| Build all tables from them, with the checks | 8.7 seconds | 4.02 GB |
+| Load one more month | 27.3 seconds | 0.08 GB |
+| Add it to the tables, with the checks | 4.5 seconds | 0.61 GB |
+
+DuckDB needs 9 seconds for all 46 files, so these tables aren't too big for one computer. A shared warehouse starts to make sense when several people work with the same tables.
 
 ## Limits
 
