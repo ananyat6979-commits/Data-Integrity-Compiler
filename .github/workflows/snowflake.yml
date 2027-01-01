@@ -18,6 +18,10 @@ env:
   FIRST: ${{ inputs.first_month }}
   LAST: ${{ inputs.last_month }}
 
+defaults:
+  run:
+    shell: bash # Then a step also fails when the command before a pipe does.
+
 jobs:
   build:
     name: the same tables in DuckDB and Snowflake
