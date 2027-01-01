@@ -1,0 +1,145 @@
+version: 2
+
+models:
+  - name: stg_rides
+    description: >
+      Every record of the monthly files, with the two questions about it that matter here: does it
+      take back another record, and was it booked in an app.
+    columns:
+      - name: booked_by
+        description: >
+          "app" for a ride sold in an app at a price fixed beforehand, which the city calls a Flex
+          Fare. "meter" for every other ride, hailed or ordered, that the taximeter priced.
+      - name: sent_by
+        description: The company that passed the ride on. In the files since June 2026 only.
+      - name: is_refund
+        description: The record takes back a ride on the meter. It isn't counted as a ride.
+      - name: passes_first_rules
+        description: >
+          Would the record pass the rules in contracts/pipeline.yaml, which were written for January
+          2024? They also throw out app rides with a fare below zero.
+      - name: fare_usd
+        description: >
+          Empty for a fare below zero. The app fares from January to November 2025 are too low in
+          the city's files, so they shouldn't be added up.
+
+  - name: rides_by_day
+    description: >
+      One row per file, day, zone, route, kind of booking and sender. New files are added to it and
+      the old ones aren't read again. After a correction of an old file, build with --full-refresh.
+    columns:
+      - name: file_name
+        data_tests: [not_null]
+      - name: route
+        description: >
+          "inside" starts and ends in the charged zones, "across" does one of the two, "outside"
+          neither.
+        data_tests:
+          - accepted_values:
+              arguments: {values: [inside, across, outside]}
+      - name: rides_by_first_rules
+        description: The rides that would be left with the rules of January 2024.
+
+  - name: file_checks
+    description: >
+      One row per monthly file. Compares it with the city's own count, with the other days of the
+      month and with what the rules throw out.
+    columns:
+      - name: file_month
+        data_tests: [not_null, unique]
+      - name: vs_city_percent
+        description: Rides in the file against the city's monthly report.
+      - name: first_rules_lost_percent
+        description: Share of the file that the rules of January 2024 throw out.
+      - name: thinnest_day_percent
+        description: >
+          The emptiest day, in percent of the middle value of the same weekday in that month.
+
+  - name: rides_by_month
+    description: Rides of each month by kind of booking, and the change from the same month a year before.
+    columns:
+      - name: file_month
+        data_tests: [not_null, unique]
+
+  - name: charge_comparison
+    description: >
+      Growth of the 38 zones where rides pay the congestion charge against the 14 zones next door,
+      up to about 110th Street. Nothing began in 2024, so that year shows how large a gap comes about
+      by itself.
+    columns:
+      - name: gap_points
+        description: Average growth of the charged zones minus the average of the zones next door.
+      - name: margin_points
+        description: Two standard errors of the gap, from how much the zones differ from each other.
+
+seeds:
+  - name: compared_zones
+    description: >
+      The 38 taxi zones inside the charged area and the 14 next to it. The test zones_fit_the_charge
+      checks them against the rides that paid.
+    columns:
+      - name: zone_id
+        data_tests: [not_null, unique]
+  - name: pipeline_runs
+    description: >
+      What `dic run` left of each file with the rules of January 2024. Blocked runs stopped at the
+      columns. The limit for rows that the rules take out was added after these runs, because of them.
+    config:
+      column_types: {file_month: date}
+  - name: city_daily_rides
+    description: >
+      Yellow taxi trips per day from the city's monthly report,
+      https://www.nyc.gov/assets/tlc/downloads/csv/data_reports_monthly.csv
+    config:
+      column_types: {file_month: date}
+
+unit_tests:
+  - name: a_fare_below_zero_is_a_refund_on_the_meter_and_a_ride_in_an_app
+    model: stg_rides
+    given:
+      - input: source('raw', 'taxi_rides')
+        format: sql
+        rows: |
+          select 'yellow_tripdata_2025-05.parquet' as file_name, cast('2025-05-01 08:00:00' as timestamp) as tpep_pickup_datetime, 161 as pulocationid, 237 as dolocationid, 1 as payment_type, cast(null as varchar) as request_source, 12.5 as fare_amount, 2.1 as trip_distance, 0.75 as cbd_congestion_fee
+          union all select 'yellow_tripdata_2025-05.parquet', cast('2025-05-01 08:00:00' as timestamp), 161, 237, 4, null, -12.5, 2.1, -0.75
+          union all select 'yellow_tripdata_2025-05.parquet', cast('2025-05-01 09:00:00' as timestamp), 161, 237, 0, 'HV0003', -3.0, 2.8, 0.75
+          union all select 'yellow_tripdata_2025-05.parquet', cast('2025-05-01 10:00:00' as timestamp), 161, 237, 0, 'A', 9.0, 0.0, null
+    expect:
+      format: dict
+      rows:
+        - {file_month: 2025-05-01, booked_by: meter, sent_by: null, is_refund: false, passes_first_rules: true, paid_charge: true, fare_usd: 12.50}
+        - {file_month: 2025-05-01, booked_by: meter, sent_by: null, is_refund: true, passes_first_rules: false, paid_charge: false, fare_usd: null}
+        - {file_month: 2025-05-01, booked_by: app, sent_by: Uber, is_refund: false, passes_first_rules: false, paid_charge: true, fare_usd: null}
+        - {file_month: 2025-05-01, booked_by: app, sent_by: other, is_refund: false, passes_first_rules: false, paid_charge: false, fare_usd: 9.00}
+
+  - name: growth_is_compared_with_next_door_and_empty_days_are_left_out
+    model: charge_comparison
+    given:
+      - input: ref('compared_zones')
+        rows:
+          - {zone_id: 1, area: charged}
+          - {zone_id: 2, area: charged}
+          - {zone_id: 3, area: next door}
+          - {zone_id: 4, area: next door}
+      - input: ref('rides_by_day')
+        format: csv
+        rows: |
+          file_month,pickup_date,pickup_zone_id,route,booked_by,rides
+          2024-05-01,2024-05-06,1,inside,meter,100
+          2024-05-01,2024-05-06,2,across,meter,100
+          2024-05-01,2024-05-06,3,outside,meter,100
+          2024-05-01,2024-05-06,3,across,meter,900
+          2024-05-01,2024-05-06,4,outside,meter,100
+          2024-05-01,2024-05-13,1,inside,meter,1200
+          2024-05-01,2024-05-20,1,inside,meter,1
+          2025-05-01,2025-05-06,1,inside,meter,110
+          2025-05-01,2025-05-06,2,across,meter,130
+          2025-05-01,2025-05-06,3,outside,meter,105
+          2025-05-01,2025-05-06,3,across,meter,1
+          2025-05-01,2025-05-06,4,outside,meter,115
+          2025-05-01,2025-05-20,1,inside,meter,500
+    expect:
+      format: csv
+      rows: |
+        compared_year,booked_by,charged_rides_earlier,charged_rides_later,next_door_rides_earlier,next_door_rides_later,charged_growth_percent,next_door_growth_percent,gap_points,margin_points
+        2025,meter,200,240,200,220,20.0,10.0,10.0,22.4

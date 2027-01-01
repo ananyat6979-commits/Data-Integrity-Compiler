@@ -1,0 +1,53 @@
+zone_id,zone_name,area
+4,Alphabet City,charged
+12,Battery Park,charged
+13,Battery Park City,charged
+45,Chinatown,charged
+48,Clinton East,charged
+50,Clinton West,charged
+68,East Chelsea,charged
+79,East Village,charged
+87,Financial District North,charged
+88,Financial District South,charged
+90,Flatiron,charged
+100,Garment District,charged
+107,Gramercy,charged
+113,Greenwich Village North,charged
+114,Greenwich Village South,charged
+125,Hudson Sq,charged
+137,Kips Bay,charged
+144,Little Italy/NoLiTa,charged
+148,Lower East Side,charged
+158,Meatpacking/West Village West,charged
+161,Midtown Center,charged
+162,Midtown East,charged
+163,Midtown North,charged
+164,Midtown South,charged
+170,Murray Hill,charged
+186,Penn Station/Madison Sq West,charged
+209,Seaport,charged
+211,SoHo,charged
+224,Stuy Town/Peter Cooper Village,charged
+229,Sutton Place/Turtle Bay North,charged
+230,Times Sq/Theatre District,charged
+231,TriBeCa/Civic Center,charged
+232,Two Bridges/Seward Park,charged
+233,UN/Turtle Bay South,charged
+234,Union Sq,charged
+246,West Chelsea/Hudson Yards,charged
+249,West Village,charged
+261,World Trade Center,charged
+24,Bloomingdale,next door
+43,Central Park,next door
+75,East Harlem South,next door
+140,Lenox Hill East,next door
+141,Lenox Hill West,next door
+142,Lincoln Square East,next door
+143,Lincoln Square West,next door
+151,Manhattan Valley,next door
+236,Upper East Side North,next door
+237,Upper East Side South,next door
+238,Upper West Side North,next door
+239,Upper West Side South,next door
+262,Yorkville East,next door
+263,Yorkville West,next door

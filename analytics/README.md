@@ -1,6 +1,6 @@
 # Taxi revenue models
 
-A small [dbt](https://docs.getdbt.com) project on DuckDB. It turns the tables this repository's pipeline publishes into three tables an analyst can query: revenue by day and zone, revenue by borough for the month, and each day's trips against the usual for its weekday.
+A small [dbt](https://docs.getdbt.com) project on DuckDB. It turns the tables this repository's pipeline publishes into three tables an analyst can query: revenue by day and zone, revenue by borough for the month, and each day's trips against the usual for its weekday. A second part builds tables for [46 months](#46-months), in DuckDB or in Snowflake.
 
 ```mermaid
 flowchart LR
@@ -55,8 +55,44 @@ The pipeline checks the data before it is published. dbt checks what happens aft
 
 Trips dated outside the file's month stay in the daily table, flagged, so that its totals match the pipeline. They are left out of the other two tables and reported as a warning.
 
+## 46 months
+
+The models in [`models/history`](models/history) read the city's monthly files directly and don't need a run of the pipeline. The [main README](../README.md#46-months-instead-of-one) shows what came out.
+
+```mermaid
+flowchart LR
+    files["one file for each month"] --> stg_rides --> rides_by_day
+    rides_by_day --> file_checks
+    rides_by_day --> rides_by_month
+    rides_by_day --> charge_comparison
+    city["the city's own count"] -. compared with .-> file_checks
+    zones["38 zones with the charge, 14 next door"] --> charge_comparison
+```
+
+- `stg_rides` decides what each row is: a ride or a refund, priced by the meter or booked in an app.
+- `rides_by_day` adds up the rides by day and zone. It's an incremental model, so it only reads files that are new. After the city corrects an old file, build with `--full-refresh`.
+- `file_checks` asks if a file looks complete, `rides_by_month` shows how the rides developed, and `charge_comparison` asks if the congestion charge changed them.
+
+Put the files for the months you want, such as `yellow_tripdata_2026-10.parquet`, in `data/raw`. Then, from the root of the repository:
+
+```powershell
+python analytics/history.py build
+```
+
+The tables are written to `data/history.duckdb`. The tests look for the surprises of the past four years: a month that isn't there, a file that is more than 5% away from the city's count, a day with almost no rides, and rules that take out too much. Two more compare the zones with the rides that really paid the charge, and the old rules with what the pipeline left of each file. September 2023 misses three days, so it's listed as a [known gap](macros/known_gaps.sql), and the tests still report every other month.
+
+### In Snowflake
+
+The same models run in Snowflake, a data warehouse in the cloud. To try it with your own copy of this repository:
+
+1. Open a Snowflake account and run [`snowflake/account.sql`](snowflake/account.sql) in it once, with your repository's name and ids in it. It makes the smallest warehouse, a spending limit and an empty database. It also makes a user for the workflow, without a password: GitHub signs a token that says which repository is running, and Snowflake only lets in this one.
+2. Save the account name that the script shows at the end as the repository variable `SNOWFLAKE_ACCOUNT`.
+3. Start the [snowflake workflow](../.github/workflows/snowflake.yml). It builds all tables with DuckDB and in Snowflake, adds the last month separately, compares every row and lists how long each step took.
+
+Until now, this has only run against [fakesnow](https://github.com/tekumara/fakesnow), which imitates Snowflake on one computer. The run in a real account comes next. DuckDB needs 9 seconds for all 46 files, so these tables aren't too big for one computer. A shared warehouse starts to make sense when several people work with the same tables.
+
 ## Limits
 
-- One published run covers one month, and each build replaces the tables. There is no history across months.
+- One published run covers one month, and each build replaces these three tables. The history across months is in separate models, described above.
 - Revenue is the metered fare only. The published tables do not carry tips, tolls or surcharges.
 - The checks on GitHub use a few made-up trips, not a full month.

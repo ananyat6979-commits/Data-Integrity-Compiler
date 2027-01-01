@@ -1,0 +1,15 @@
+version: 2
+
+sources:
+  - name: raw
+    description: >
+      The monthly files as the city publishes them. On a laptop, DuckDB reads the files themselves.
+      In Snowflake, load_snowflake.py has copied them into a table with the same columns.
+    tables:
+      - name: taxi_rides
+        description: One row per record in the files, good or bad.
+        config:
+          external_location: >-
+            (select * exclude (filename), parse_filename(filename) as file_name
+            from read_parquet('{{ env_var('DIC_HISTORY', 'data/history') }}/yellow_tripdata_*.parquet',
+            union_by_name = true, filename = true))

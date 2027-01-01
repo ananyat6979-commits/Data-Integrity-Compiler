@@ -112,3 +112,25 @@ def test_a_failed_run_leaves_other_runs_alone(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="stopped halfway"):
         worker.main()
     assert [p.name for p in (tmp_path / "data/runs").iterdir()] == ["other"]
+
+
+@pytest.mark.parametrize(("limit", "outcome"), [(None, "blocked"), (0.25, "passed"), (0.24, "blocked")])
+def test_rules_that_take_out_too_many_rows_need_a_look(sample, limit, outcome):
+    """In the city's files of 2025, the fare rule took out 2 million real rides, and nothing said so."""
+    trips, lookup, root = sample
+    rewrite_trips(trips, "SELECT * REPLACE (CASE WHEN PULocationID = 2 THEN -5.0 ELSE fare_amount END AS fare_amount) FROM {trips}")
+    if limit is not None:
+        contract = root / "contracts/pipeline.yaml"
+        contract.write_text(contract.read_text().replace("cleaning:\n", f"cleaning:\n  max_rejected_share: {limit}\n"))
+    report = run(trips, lookup, root)
+    assert report["outcome"] == outcome
+    check = next(c for c in report["checks"] if c["id"] == "rejected_share")
+    assert check["rejected_share"] == 0.25 and check["passed"] is (outcome == "passed")
+
+
+def test_the_limit_for_rejected_rows_must_be_a_share(sample):
+    trips, lookup, root = sample
+    contract = root / "contracts/pipeline.yaml"
+    contract.write_text(contract.read_text().replace("cleaning:\n", "cleaning:\n  max_rejected_share: 5\n"))
+    with pytest.raises(RuntimeError, match="max_rejected_share must be a number from 0 to 1"):
+        run(trips, lookup, root)

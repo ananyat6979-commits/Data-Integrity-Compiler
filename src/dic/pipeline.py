@@ -25,6 +25,7 @@ from dic import __version__
 
 REPORT_SCHEMA = "dic-report-v2"
 DEFAULT_MAX_UNMATCHED_SHARE = 0.5  # used when the contract does not set join.max_unmatched_share
+DEFAULT_MAX_REJECTED_SHARE = 0.05  # used when the contract does not set cleaning.max_rejected_share
 ALLOWED_OPERATORS = {"not_null", "parseable_timestamp", ">=", ">"}
 
 
@@ -180,6 +181,9 @@ def load_contract(root: Path, version: str = "v1") -> tuple[dict[str, Any], dict
         raise ValueError("Schema policy values must be compatible, review, or incompatible")
     if not isinstance(contract["cleaning"], dict) or not {"version", "rules"} <= contract["cleaning"].keys():
         raise ValueError("Contract cleaning settings require version and rules")
+    rejected_limit = contract["cleaning"].get("max_rejected_share", DEFAULT_MAX_REJECTED_SHARE)
+    if isinstance(rejected_limit, bool) or not isinstance(rejected_limit, (int, float)) or not 0 <= rejected_limit <= 1:
+        raise ValueError("cleaning.max_rejected_share must be a number from 0 to 1")
     rules = contract["cleaning"].get("rules")
     if not isinstance(rules, list) or not rules:
         raise ValueError("Contract cleaning.rules must be a non-empty list")
@@ -794,10 +798,13 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
     unmatched_share = unmatched / diagnostic_n if diagnostic_n else 0.0
     max_unmatched_share = join_settings.get("max_unmatched_share", DEFAULT_MAX_UNMATCHED_SHARE)
     share_failed = unmatched_share > max_unmatched_share
+    rejected_share = (raw_n - clean_n) / raw_n if raw_n else 0.0
+    max_rejected_share = contract["cleaning"].get("max_rejected_share", DEFAULT_MAX_REJECTED_SHARE)
+    rejected_failed = rejected_share > max_rejected_share
     join_failed = any(blocking_failures)
     contract_failed = join_failed
     if contract_version == "v1":
-        contract_failed = join_failed or schema_failed or share_failed or matched == 0
+        contract_failed = join_failed or schema_failed or share_failed or rejected_failed or matched == 0
     fare_average = _V2_FARE_AVERAGE if contract_version == "v2" else _V1_FARE_AVERAGE
     deltas = _aggregate_deltas(con, duplicates, fare_average)
     validation_seconds = time.perf_counter() - validation_started
@@ -909,6 +916,7 @@ def run_in_process(trips_path: Path, lookup_path: Path, root: Path, fault_id: st
                        "mismatched_groups":aggregation_mismatch_groups}]
                     if contract_version == "v2" else
                     [{"id":"schema_policy","severity":"block","passed":not schema_failed,"review_accepted":accept_schema_review,**schema_result},
+                     {"id":"rejected_share","severity":"block","passed":not rejected_failed,"rejected_share":round(rejected_share,6),"maximum":max_rejected_share},
                      {"id":"unmatched_share","severity":"block","passed":not share_failed,"unmatched_share":round(unmatched_share,6),"maximum":max_unmatched_share},
                      {"id":"output_not_empty","severity":"block","passed":matched > 0,"matched_rows":matched}]),
       "evidence":{"matched_rows":matched,"unmatched_rows":unmatched,"multiple_match_input_rows":multi,
